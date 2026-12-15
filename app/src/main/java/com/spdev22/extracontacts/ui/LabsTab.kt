@@ -407,8 +407,8 @@ private fun TrashCard(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "Deleted ${TrashMath.dateLabel(item.deletedAt)} · Auto-delete " +
-                TrashMath.dateLabel(item.autoDeleteAt),
+            "Deleted ${LifeLimitMath.dateLabel(item.deletedAt)} · Auto-delete " +
+                LifeLimitMath.dateLabel(item.autoDeleteAt),
             color = p.textDim,
             fontSize = 11.sp
         )
