@@ -89,14 +89,22 @@ fun Pill(
             .background(bg)
             .border(BorderStroke(1.dp, border), RoundedCornerShape(50))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .height(28.dp)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leading != null) {
-            Icon(leading, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(5.dp))
+            Icon(leading, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(4.dp))
         }
-        Text(text, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -115,20 +123,21 @@ fun SearchField(
             .clip(RoundedCornerShape(14.dp))
             .background(p.surface)
             .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .height(44.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(AppIcons.Search, contentDescription = null, tint = p.textDim, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                Text(hint, color = p.textDim, fontSize = 15.sp)
+                Text(hint, color = p.textDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = LocalTextStyle.current.copy(color = p.onSurface, fontSize = 15.sp),
+                textStyle = LocalTextStyle.current.copy(color = p.onSurface, fontSize = 14.sp),
                 cursorBrush = SolidColor(p.accent),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -159,24 +168,27 @@ fun <T> FilterDropdown(
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
                 .clip(RoundedCornerShape(50))
                 .background(p.surface)
                 .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(50))
                 .clickable { expanded = true }
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = p.accentSoft, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(icon, contentDescription = null, tint = p.accentSoft, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 labelOf(current),
                 color = p.onSurface,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             CountBadge(countOf(current))
             Spacer(Modifier.width(4.dp))
             Icon(AppIcons.ArrowDropDown, contentDescription = null, tint = p.textDim, modifier = Modifier.size(18.dp))
@@ -194,7 +206,9 @@ fun <T> FilterDropdown(
                             Text(
                                 labelOf(option),
                                 color = if (option == current) p.accent else p.onSurface,
-                                fontSize = 15.sp,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(12.dp))
@@ -230,9 +244,9 @@ fun CountBadge(count: Int, modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(p.accentDim)
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 1.dp)
     ) {
-        Text("$count", color = p.accentSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("$count", color = p.accentSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -253,15 +267,15 @@ fun EmptyState(
     ) {
         Box(
             modifier = Modifier
-                .size(96.dp)
+                .size(76.dp)
                 .clip(CircleShape)
                 .background(p.accentDim),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = p.accentSoft, modifier = Modifier.size(46.dp))
+            Icon(icon, contentDescription = null, tint = p.accentSoft, modifier = Modifier.size(36.dp))
         }
         Spacer(Modifier.height(20.dp))
-        Text(title, color = p.onSurface, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = p.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(subtitle, color = p.textDim, fontSize = 14.sp, textAlign = TextAlign.Center)
         if (content != null) {

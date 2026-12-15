@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.spdev22.extracontacts.data.Birthday
 import com.spdev22.extracontacts.data.DeviceContact
 import com.spdev22.extracontacts.data.ExtraContact
+import com.spdev22.extracontacts.data.LifeLimitMath
 import com.spdev22.extracontacts.ui.theme.LocalPalette
 import com.spdev22.extracontacts.util.PhoneUtils
 
@@ -70,7 +71,7 @@ fun ExtraContactCard(
             )
             Spacer(Modifier.width(2.dp))
         }
-        InitialsAvatar(contact.name, 46)
+        InitialsAvatar(contact.name, 42)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -78,7 +79,7 @@ fun ExtraContactCard(
                     contact.name,
                     color = p.onSurface,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -92,7 +93,7 @@ fun ExtraContactCard(
             Text(
                 PhoneUtils.pretty(contact.phone),
                 color = p.textDim,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -100,24 +101,37 @@ fun ExtraContactCard(
                 Text(
                     contact.email,
                     color = p.textDim,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                contact.tags.take(2).forEach { tag ->
-                    Pill(tag, leading = AppIcons.Tag, tint = p.purple)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                contact.tags.take(1).forEach { tag ->
+                    Pill(
+                        tag,
+                        leading = AppIcons.Tag,
+                        tint = p.purple,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                 }
-                if (contact.tags.size > 2) {
-                    Pill("+${contact.tags.size - 2}", tint = p.textDim)
-                }
+                if (contact.tags.size > 1) Pill("+${contact.tags.size - 1}", tint = p.textDim)
                 if (contact.notes.isNotBlank()) Pill("Note", leading = AppIcons.Notes)
                 if (contact.extraPhones.isNotEmpty()) {
-                    Pill("+${contact.extraPhones.size} number(s)", tint = p.blue)
+                    Pill("+${contact.extraPhones.size}", tint = p.blue)
                 }
-                if (Birthday.isToday(contact.birthday)) {
+                if (contact.lifeLimitAt > 0L) {
+                    Pill(
+                        LifeLimitMath.remainingLabel(contact.lifeLimitAt),
+                        leading = AppIcons.Clock,
+                        tint = p.red
+                    )
+                } else if (Birthday.isToday(contact.birthday)) {
                     Pill("🎂 Today", tint = p.accent)
                 } else if (contact.birthday.isNotBlank()) {
                     Pill("🎂 ${Birthday.display(contact.birthday)}", tint = p.textDim)
@@ -155,14 +169,14 @@ fun DeviceContactCard(
             )
             Spacer(Modifier.width(2.dp))
         }
-        InitialsAvatar(contact.name, 46)
+        InitialsAvatar(contact.name, 42)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 contact.name,
                 color = p.onSurface,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -170,7 +184,7 @@ fun DeviceContactCard(
             Text(
                 PhoneUtils.pretty(contact.phone),
                 color = p.textDim,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -178,15 +192,34 @@ fun DeviceContactCard(
                 Text(
                     contact.email,
                     color = p.textDim,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Pill(contact.source.label, leading = AppIcons.Bookmark, tint = p.blue)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Pill(
+                    contact.storage.label,
+                    leading = AppIcons.Storage,
+                    tint = p.blue,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
                 Pill(contact.typeLabel, tint = p.textDim)
+                if (contact.extraPhones.isNotEmpty()) {
+                    Pill("+${contact.extraPhones.size}", tint = p.blue)
+                }
+                if (contact.lifeLimitAt > 0L) {
+                    Pill(
+                        LifeLimitMath.remainingLabel(contact.lifeLimitAt),
+                        leading = AppIcons.Clock,
+                        tint = p.red
+                    )
+                }
             }
         }
     }
@@ -228,7 +261,7 @@ fun <T> DuplicateGroupCard(
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f)
             )
-            Text("${items.size} copies", color = p.textDim, fontSize = 12.sp)
+            Text("${items.size}", color = p.textDim, fontSize = 12.sp)
         }
         Spacer(Modifier.height(6.dp))
         items.forEach { item ->
@@ -245,7 +278,7 @@ fun <T> DuplicateGroupCard(
                     Text(
                         nameOf(item),
                         color = p.onSurface,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

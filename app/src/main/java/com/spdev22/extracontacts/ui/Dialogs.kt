@@ -45,7 +45,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spdev22.extracontacts.data.Birthday
+import com.spdev22.extracontacts.data.ContactStorage
 import com.spdev22.extracontacts.data.ExtraContact
+import com.spdev22.extracontacts.data.LifeLimitMath
+import com.spdev22.extracontacts.data.LifeLimitUnit
 import com.spdev22.extracontacts.ui.theme.LocalPalette
 
 @Composable
@@ -90,7 +93,7 @@ private fun TagChips(
 ) {
     val p = LocalPalette.current
     if (all.isEmpty()) {
-        Text("No categories yet — add one below.", color = p.textDim, fontSize = 12.sp)
+        Text("No tags yet — add one below.", color = p.textDim, fontSize = 12.sp)
         return
     }
     Row(
@@ -108,6 +111,167 @@ private fun TagChips(
     }
 }
 
+
+/**
+ * Compact LifeLimit picker: presets plus a custom minutes/hours/days value.
+ * It reports an absolute due time; 0 means no LifeLimit.
+ */
+@Composable
+fun LifeLimitField(
+    initialDueAt: Long,
+    onChange: (Long) -> Unit
+) {
+    val p = LocalPalette.current
+    var selectedLabel by remember(initialDueAt) {
+        mutableStateOf(if (initialDueAt > System.currentTimeMillis()) "Keep" else "None")
+    }
+    var customValue by remember { mutableStateOf("") }
+    var customUnit by remember { mutableStateOf(LifeLimitUnit.HOURS) }
+    var customError by remember { mutableStateOf<String?>(null) }
+
+    val presets = listOf(
+        "1h" to LifeLimitMath.HOUR_MILLIS,
+        "6h" to 6L * LifeLimitMath.HOUR_MILLIS,
+        "1d" to LifeLimitMath.DAY_MILLIS,
+        "3d" to 3L * LifeLimitMath.DAY_MILLIS,
+        "7d" to 7L * LifeLimitMath.DAY_MILLIS,
+        "30d" to 30L * LifeLimitMath.DAY_MILLIS
+    )
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(AppIcons.Clock, contentDescription = null, tint = p.red, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("LifeLimit", color = p.textDim, fontSize = 12.sp)
+            if (initialDueAt > System.currentTimeMillis()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    LifeLimitMath.remainingLabel(initialDueAt) + " · " +
+                        LifeLimitMath.dateTimeLabel(initialDueAt),
+                    color = p.red,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (initialDueAt > System.currentTimeMillis()) {
+                Pill("Keep", selected = selectedLabel == "Keep", onClick = {
+                    selectedLabel = "Keep"
+                    customError = null
+                    onChange(initialDueAt)
+                })
+            }
+            Pill("None", selected = selectedLabel == "None", onClick = {
+                selectedLabel = "None"
+                customError = null
+                onChange(0L)
+            })
+            presets.forEach { (label, duration) ->
+                Pill(label, selected = selectedLabel == label, onClick = {
+                    selectedLabel = label
+                    customError = null
+                    onChange(LifeLimitMath.dueAt(System.currentTimeMillis(), duration))
+                })
+            }
+            Pill("Custom", selected = selectedLabel == "Custom", onClick = {
+                selectedLabel = "Custom"
+            })
+        }
+        if (selectedLabel == "Custom") {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.surface)
+                        .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    if (customValue.isEmpty()) {
+                        Text("Value", color = p.textDim, fontSize = 14.sp)
+                    }
+                    BasicTextField(
+                        value = customValue,
+                        onValueChange = { customValue = it.filter { ch -> ch.isDigit() } },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = p.onSurface, fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(p.accent),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                LifeLimitUnit.entries.forEach { unit ->
+                    Pill(unit.label, selected = customUnit == unit, onClick = {
+                        customUnit = unit
+                    })
+                    Spacer(Modifier.width(4.dp))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = {
+                val value = customValue.toLongOrNull() ?: 0L
+                val duration = LifeLimitMath.durationMillis(value, customUnit)
+                if (duration <= 0L) {
+                    customError = "Enter a positive LifeLimit"
+                } else {
+                    customError = null
+                    onChange(LifeLimitMath.dueAt(System.currentTimeMillis(), duration))
+                }
+            }) {
+                Text("Set custom LifeLimit", color = p.accent, fontWeight = FontWeight.Bold)
+            }
+            val err = customError
+            if (err != null) Text(err, color = p.red, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+fun LifeLimitDialog(
+    contactName: String,
+    initialDueAt: Long,
+    onSave: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = LocalPalette.current
+    var dueAt by remember(initialDueAt) { mutableStateOf(initialDueAt) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surfaceHi,
+        title = {
+            Text("LifeLimit · $contactName", color = p.onSurface, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column {
+                Text(
+                    "At the due time you get a notification: Delete, Delay (1H), or Skip (Not Delete). Delete moves the contact to Trash for 30 days.",
+                    color = p.textDim,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                LifeLimitField(initialDueAt) { dueAt = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(dueAt); onDismiss() }) {
+                Text("Save", color = p.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = p.textDim) }
+        }
+    )
+}
+
 /**
  * Add / edit an Extra contact. Validation happens here, before anything is
  * saved: a failed check shows an error and the dialog STAYS OPEN with all
@@ -117,7 +281,7 @@ private fun TagChips(
 fun ExtraContactDialog(
     initial: ExtraContact?,
     allTags: List<String>,
-    onSave: (name: String, phone: String, tags: List<String>, notes: String, email: String, birthday: String) -> Unit,
+    onSave: (name: String, phone: String, tags: List<String>, notes: String, email: String, birthday: String, lifeLimitAt: Long) -> Unit,
     onAddTag: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -130,6 +294,7 @@ fun ExtraContactDialog(
         mutableStateOf(initial?.birthday?.let { Birthday.toInput(it) } ?: "")
     }
     var error by remember { mutableStateOf<String?>(null) }
+    var lifeLimitAt by remember { mutableStateOf(initial?.lifeLimitAt ?: 0L) }
     var newTag by remember { mutableStateOf("") }
     val selectedTags = remember { mutableStateListOf<String>().apply { addAll(initial?.tags ?: emptyList()) } }
 
@@ -151,7 +316,7 @@ fun ExtraContactDialog(
             return
         }
         error = null
-        onSave(name, phone, selectedTags.toList(), notes, cleanEmail, birthday)
+        onSave(name, phone, selectedTags.toList(), notes, cleanEmail, birthday, lifeLimitAt)
         onDismiss()
     }
 
@@ -160,7 +325,7 @@ fun ExtraContactDialog(
         containerColor = p.surfaceHi,
         title = {
             Text(
-                if (initial == null) "Add Extra Contact" else "Edit Contact",
+                if (initial == null) "Add Extra" else "Edit Contact",
                 color = p.onSurface,
                 fontWeight = FontWeight.Bold
             )
@@ -171,13 +336,13 @@ fun ExtraContactDialog(
                 Spacer(Modifier.height(10.dp))
                 DialogField("Number", phone, keyboard = KeyboardType.Phone) { phone = it }
                 Spacer(Modifier.height(10.dp))
-                DialogField("Email (optional)", email, keyboard = KeyboardType.Email) { email = it }
+                DialogField("Email", email, keyboard = KeyboardType.Email) { email = it }
                 Spacer(Modifier.height(10.dp))
-                DialogField("Birthday (optional, DD/MM)", birthdayInput, keyboard = KeyboardType.Number) {
+                DialogField("Birthday DD/MM", birthdayInput, keyboard = KeyboardType.Number) {
                     birthdayInput = it
                 }
                 Spacer(Modifier.height(10.dp))
-                Text("Categories", color = p.textDim, fontSize = 12.sp)
+                Text("Tags", color = p.textDim, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 TagChips(all = allTags, selected = selectedTags) { tag ->
                     if (tag in selectedTags) selectedTags.remove(tag) else selectedTags.add(tag)
@@ -193,7 +358,7 @@ fun ExtraContactDialog(
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
                         if (newTag.isEmpty()) {
-                            Text("New category", color = p.textDim, fontSize = 14.sp)
+                            Text("New tag", color = p.textDim, fontSize = 14.sp)
                         }
                         BasicTextField(
                             value = newTag,
@@ -215,7 +380,9 @@ fun ExtraContactDialog(
                     }) { Text("Add", color = p.accent, fontWeight = FontWeight.Bold) }
                 }
                 Spacer(Modifier.height(10.dp))
-                DialogField("Notes (optional)", notes, singleLine = false) { notes = it }
+                DialogField("Notes", notes, singleLine = false) { notes = it }
+                Spacer(Modifier.height(12.dp))
+                LifeLimitField(initial?.lifeLimitAt ?: 0L) { lifeLimitAt = it }
                 val err = error
                 if (err != null) {
                     Spacer(Modifier.height(10.dp))
@@ -251,7 +418,7 @@ fun ManageTagsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.surfaceHi,
-        title = { Text("Manage Categories", color = p.onSurface, fontWeight = FontWeight.Bold) },
+        title = { Text("Tags", color = p.onSurface, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -264,7 +431,7 @@ fun ManageTagsDialog(
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         if (newTag.isEmpty()) {
-                            Text("New category name", color = p.textDim, fontSize = 14.sp)
+                            Text("New tag", color = p.textDim, fontSize = 14.sp)
                         }
                         BasicTextField(
                             value = newTag,
@@ -283,7 +450,7 @@ fun ManageTagsDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 if (tags.isEmpty()) {
-                    Text("No categories yet. Add one above.", color = p.textDim, fontSize = 13.sp)
+                    Text("No tags yet. Add one above.", color = p.textDim, fontSize = 13.sp)
                 } else {
                     Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                         tags.forEach { tag ->
@@ -349,13 +516,13 @@ fun ManageTagsDialog(
                                         renaming = tag; renameText = tag; renameError = null
                                     }) {
                                         Icon(
-                                            AppIcons.Edit, contentDescription = "Rename category",
+                                            AppIcons.Edit, contentDescription = "Rename tag",
                                             tint = p.accent, modifier = Modifier.size(20.dp)
                                         )
                                     }
                                     IconButton(onClick = { onDelete(tag) }) {
                                         Icon(
-                                            AppIcons.Delete, contentDescription = "Delete category",
+                                            AppIcons.Delete, contentDescription = "Delete tag",
                                             tint = p.red, modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -373,14 +540,24 @@ fun ManageTagsDialog(
 }
 
 @Composable
-fun DeviceContactDialog(
+fun PhonebookContactDialog(
+    storages: List<ContactStorage>,
+    defaultStorage: ContactStorage,
     onDismiss: () -> Unit,
-    onSave: (name: String, number: String, email: String) -> Unit
+    onSave: (
+        name: String,
+        number: String,
+        email: String,
+        storage: ContactStorage,
+        lifeLimitAt: Long
+    ) -> Unit
 ) {
     val p = LocalPalette.current
     var name by remember { mutableStateOf("") }
     var number by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
+    var storage by remember(defaultStorage.key) { mutableStateOf(defaultStorage) }
+    var lifeLimitAt by remember { mutableStateOf(0L) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun trySave() {
@@ -395,22 +572,37 @@ fun DeviceContactDialog(
             error = "That email doesn't look right"
             return
         }
+        if (!storage.canWrite) {
+            error = storage.readOnlyReason ?: "Choose a writable storage"
+            return
+        }
         error = null
-        onSave(name, number, cleanEmail)
+        onSave(name, number, cleanEmail, storage, lifeLimitAt)
         onDismiss()
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.surfaceHi,
-        title = { Text("Add Phone Contact", color = p.onSurface, fontWeight = FontWeight.Bold) },
+        title = { Text("Add Phonebook", color = p.onSurface, fontWeight = FontWeight.Bold) },
         text = {
-            Column {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                 DialogField("Name", name) { name = it }
                 Spacer(Modifier.height(10.dp))
                 DialogField("Number", number, keyboard = KeyboardType.Phone) { number = it }
                 Spacer(Modifier.height(10.dp))
-                DialogField("Email (optional)", email, keyboard = KeyboardType.Email) { email = it }
+                DialogField("Email", email, keyboard = KeyboardType.Email) { email = it }
+                Spacer(Modifier.height(12.dp))
+                Text("Save to", color = p.textDim, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                StorageSelector(
+                    storages = storages,
+                    selectedKey = storage.key,
+                    includeExtra = false,
+                    onSelect = { storage = it }
+                )
+                Spacer(Modifier.height(12.dp))
+                LifeLimitField(0L) { lifeLimitAt = it }
                 val err = error
                 if (err != null) {
                     Spacer(Modifier.height(10.dp))

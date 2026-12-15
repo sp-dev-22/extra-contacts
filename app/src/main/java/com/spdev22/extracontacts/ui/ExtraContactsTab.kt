@@ -1,6 +1,7 @@
 package com.spdev22.extracontacts.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,7 +37,12 @@ fun ExtraContactsTab(
     state: UiState,
     vm: AppViewModel,
     onAddRequested: () -> Unit,
-    onCall: (String) -> Unit
+    onCall: (String) -> Unit,
+    onSaveDefault: (ExtraContact) -> Unit,
+    onCopyTo: (ExtraContact) -> Unit,
+    onMoveTo: (ExtraContact) -> Unit,
+    onLifeLimit: (ExtraContact) -> Unit,
+    onRequestNotifications: () -> Unit
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -74,7 +80,7 @@ fun ExtraContactsTab(
                 icon = AppIcons.Tag,
                 current = state.tagFilter,
                 options = tagOptions,
-                labelOf = { it ?: "All Categories" },
+                labelOf = { it ?: "All Tags" },
                 countOf = { tag ->
                     if (tag == null) state.extra.size else tagCounts(state)[tag] ?: 0
                 },
@@ -90,7 +96,7 @@ fun ExtraContactsTab(
         ) {
             SearchField(
                 value = state.extraQuery,
-                hint = "Search contacts",
+                hint = "Search",
                 onValueChange = { vm.setExtraQuery(it) },
                 modifier = Modifier.weight(1f)
             )
@@ -100,10 +106,11 @@ fun ExtraContactsTab(
                 options = ExtraSort.entries.toList(),
                 labelOf = { it.label },
                 countOf = { extraVisibleList(state).size },
-                onSelect = { vm.setExtraSort(it) }
+                onSelect = { vm.setExtraSort(it) },
+                modifier = Modifier.weight(0.75f)
             )
             IconButton(onClick = { showManageTags = true }) {
-                Icon(AppIcons.Tag, contentDescription = "Manage categories", tint = p.accentSoft)
+                Icon(AppIcons.Tag, contentDescription = "Tags", tint = p.accentSoft)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -142,10 +149,10 @@ fun ExtraContactsTab(
             if (visible.isEmpty()) {
                 EmptyState(
                     icon = AppIcons.Person,
-                    title = if (state.extra.isEmpty()) "No Extra Contacts yet" else "Nothing matches",
+                    title = if (state.extra.isEmpty()) "No Extra yet" else "No match",
                     subtitle = if (state.extra.isEmpty())
-                        "Keep vendors, clients and one-time numbers here — private and offline, away from your phonebook."
-                    else "Try a different search, tag or filter.",
+                        "Private and offline. Tap + to add."
+                    else "Try another search/filter.",
                     content = if (state.extra.isEmpty()) {
                         {
                             Button(
@@ -154,7 +161,7 @@ fun ExtraContactsTab(
                             ) {
                                 Icon(AppIcons.Add, contentDescription = null, tint = Color.White)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Add contact", color = Color.White)
+                                Text("Add", color = Color.White)
                             }
                         }
                     } else null
@@ -190,7 +197,11 @@ fun ExtraContactsTab(
             onWhatsapp = { IntentHelper.whatsapp(context, contact.phone) },
             onSms = { IntentHelper.sms(context, contact.phone) },
             onShare = { IntentHelper.share(context, "${contact.name}\n${contact.phone}") },
-            onSaveToDevice = { vm.saveExtraToDevice(contact) },
+            defaultLabel = state.effectiveDefaultStorage().label,
+            onSaveDefault = { actionsFor = null; onSaveDefault(contact) },
+            onCopyTo = { actionsFor = null; onCopyTo(contact) },
+            onMoveTo = { actionsFor = null; onMoveTo(contact) },
+            onLifeLimit = { actionsFor = null; onLifeLimit(contact) },
             onEdit = { editing = contact },
             onPin = { vm.togglePin(contact) },
             onDelete = { confirmDelete = contact }
@@ -203,21 +214,24 @@ fun ExtraContactsTab(
             allTags = state.tags,
             onAddTag = { vm.addTag(it) },
             onDismiss = { editing = null },
-            onSave = { name, phone, tags, notes, email, birthday ->
+            onSave = { name, phone, tags, notes, email, birthday, lifeLimitAt ->
                 vm.updateExtra(
                     contact.copy(
                         name = name, phone = phone, tags = tags, notes = notes,
                         email = email, birthday = birthday
-                    )
+                    ),
+                    lifeLimitAt
                 )
+                if (lifeLimitAt > 0L) onRequestNotifications()
             }
         )
     }
 
     confirmDelete?.let { contact ->
         ConfirmDialog(
-            title = "Delete contact?",
-            message = "Remove ${contact.name} from Extra Contacts? You can undo it from the message that appears.",
+            title = "Delete to Trash?",
+            message = "${contact.name} moves to Labs > Trash. Auto-delete after 30 days, with alerts 3, 2 and 1 day before.",
+            confirmLabel = "Move to Trash",
             onConfirm = { vm.deleteExtra(contact) },
             onDismiss = { confirmDelete = null }
         )

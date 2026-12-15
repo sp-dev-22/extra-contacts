@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.spdev22.extracontacts.data.ContactSource
 import com.spdev22.extracontacts.data.DeviceContact
 import com.spdev22.extracontacts.ui.theme.LocalPalette
 import com.spdev22.extracontacts.util.IntentHelper
@@ -40,7 +39,11 @@ fun DeviceContactsTab(
     state: UiState,
     vm: AppViewModel,
     onAddRequested: () -> Unit,
-    onCall: (String) -> Unit
+    onCall: (String) -> Unit,
+    onSaveDefault: (DeviceContact) -> Unit,
+    onCopyTo: (DeviceContact) -> Unit,
+    onMoveTo: (DeviceContact) -> Unit,
+    onLifeLimit: (DeviceContact) -> Unit
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -60,10 +63,9 @@ fun DeviceContactsTab(
         Column(Modifier.fillMaxSize()) {
             EmptyState(
                 icon = AppIcons.Shield,
-                title = "Device Contacts",
-                subtitle = "To show the contacts already on your phone — Phone, SIM, Gmail, " +
-                    "WhatsApp, Telegram — Extra Contacts needs permission to read them. " +
-                    "They stay on your device and are never uploaded.",
+                title = "Phonebook Contacts",
+                subtitle = "Phone, SIM, Gmail, WhatsApp and Telegram contacts. " +
+                    "Nothing is uploaded by this app; Gmail may sync by itself.",
                 content = {
                     Button(
                         onClick = {
@@ -77,7 +79,7 @@ fun DeviceContactsTab(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent)
                     ) {
-                        Text("Grant permission", color = Color.White)
+                        Text("Allow", color = Color.White)
                     }
                 }
             )
@@ -87,7 +89,7 @@ fun DeviceContactsTab(
 
     val selectionMode = state.deviceSelection.isNotEmpty()
     val grouped = state.mergeFilter != MergeFilter.ALL
-    val storeOptions = listOf<ContactSource?>(null) + ContactSource.entries.toList()
+    val storeOptions = listOf<String?>(null) + state.storages.filter { !it.isExtra }.map { it.key }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -97,18 +99,18 @@ fun DeviceContactsTab(
         ) {
             FilterDropdown(
                 icon = AppIcons.Bookmark,
-                current = state.storageFilter,
+                current = state.storageKeyFilter,
                 options = storeOptions,
-                labelOf = { it?.label ?: "All Stores" },
-                countOf = { source ->
-                    if (source == null) state.device.count { it.source !in state.hiddenStores }
-                    else storageCounts(state)[source] ?: 0
+                labelOf = { key -> state.storageByKey(key)?.label ?: "All" },
+                countOf = { key ->
+                    if (key == null) state.device.size
+                    else state.storageByKey(key)?.count ?: 0
                 },
-                onSelect = { vm.setStorageFilter(it) },
+                onSelect = { vm.setStorageKeyFilter(it) },
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = { showStores = true }) {
-                Icon(AppIcons.Filter, contentDescription = "Stores", tint = p.accentSoft)
+                Icon(AppIcons.Filter, contentDescription = "Storages", tint = p.accentSoft)
             }
             IconButton(onClick = { vm.loadDeviceContacts() }) {
                 Icon(AppIcons.Refresh, contentDescription = "Reload", tint = p.textDim)
@@ -134,7 +136,7 @@ fun DeviceContactsTab(
 
         SearchField(
             value = state.deviceQuery,
-            hint = "Search contacts",
+            hint = "Search",
             onValueChange = { vm.setDeviceQuery(it) },
             modifier = Modifier.padding(ScreenPadding)
         )
@@ -148,7 +150,7 @@ fun DeviceContactsTab(
                 ) {
                     CircularProgressIndicator(color = p.accent)
                     Spacer(Modifier.height(14.dp))
-                    Text("Loading phone contacts…", color = p.textDim)
+                    Text("Loading…", color = p.textDim)
                 }
             }
 
@@ -172,7 +174,7 @@ fun DeviceContactsTab(
                                 title = if (state.mergeFilter == MergeFilter.DUPLICATE_NAMES)
                                     "Duplicate Name" else "Duplicate Number",
                                 items = group,
-                                keyOf = { it.contactId },
+                                keyOf = { it.rawContactId },
                                 nameOf = { it.name },
                                 numberOf = { it.phone },
                                 onMerge = { keep -> pendingMerge = group to keep },
@@ -189,16 +191,16 @@ fun DeviceContactsTab(
                 if (visible.isEmpty()) {
                     EmptyState(
                         icon = AppIcons.Contacts,
-                        title = "No device contacts to show",
-                        subtitle = if (state.hiddenStores.isNotEmpty())
-                            "Some stores are hidden. Open Stores to unhide them."
-                        else "Nothing matches your search or store filter.",
+                        title = "No Phonebook contacts",
+                        subtitle = if (state.hiddenStorageKeys.isNotEmpty() || state.hiddenKinds.isNotEmpty())
+                            "Some storages are hidden."
+                        else "No match for search/filter.",
                         content = {
                             Button(
                                 onClick = onAddRequested,
                                 colors = ButtonDefaults.buttonColors(containerColor = p.accent)
                             ) {
-                                Text("Add phone contact", color = Color.White)
+                                Text("Add", color = Color.White)
                             }
                         }
                     )
@@ -212,12 +214,12 @@ fun DeviceContactsTab(
                             DeviceContactCard(
                                 contact = contact,
                                 selectionMode = selectionMode,
-                                selected = contact.contactId in state.deviceSelection,
+                                selected = contact.rawContactId in state.deviceSelection,
                                 onClick = {
-                                    if (selectionMode) vm.toggleDeviceSelection(contact.contactId)
+                                    if (selectionMode) vm.toggleDeviceSelection(contact.rawContactId)
                                     else actionsFor = contact
                                 },
-                                onLongClick = { vm.toggleDeviceSelection(contact.contactId) }
+                                onLongClick = { vm.toggleDeviceSelection(contact.rawContactId) }
                             )
                         }
                     }
@@ -233,11 +235,15 @@ fun DeviceContactsTab(
             onCall = { onCall(contact.phone) },
             onWhatsapp = { IntentHelper.whatsapp(context, contact.phone) },
             onSms = { IntentHelper.sms(context, contact.phone) },
-            onSaveToExtra = { vm.saveDeviceContact(contact) },
-            onOpenInContacts = {
+            defaultLabel = state.effectiveDefaultStorage().label,
+            onSaveDefault = { actionsFor = null; onSaveDefault(contact) },
+            onCopyTo = { actionsFor = null; onCopyTo(contact) },
+            onMoveTo = { actionsFor = null; onMoveTo(contact) },
+            onLifeLimit = { actionsFor = null; onLifeLimit(contact) },
+            onOpen = {
                 IntentHelper.openInContacts(context, contact.contactId, contact.lookupKey)
             },
-            onEditInContacts = {
+            onEdit = {
                 IntentHelper.editInContacts(context, contact.contactId, contact.lookupKey)
             },
             onShare = { IntentHelper.share(context, "${contact.name}\n${contact.phone}") },
@@ -247,19 +253,20 @@ fun DeviceContactsTab(
 
     confirmDelete?.let { contact ->
         ConfirmDialog(
-            title = "Delete from device?",
-            message = "Remove ${contact.name} from your phone's contacts? This cannot be undone.",
+            title = "Delete to Trash?",
+            message = "Only this ${contact.storage.label} copy of ${contact.name} moves to Labs > Trash. Auto-delete after 30 days.",
+            confirmLabel = "Move to Trash",
             onConfirm = { vm.deleteDeviceContact(contact) },
             onDismiss = { confirmDelete = null }
         )
     }
 
     pendingMerge?.let { (group, keepId) ->
-        val keep = group.firstOrNull { it.contactId == keepId }
+        val keep = group.firstOrNull { it.rawContactId == keepId }
         ConfirmDialog(
             title = "Merge duplicates?",
-            message = "Keep ${keep?.name ?: "one copy"} and delete the other " +
-                "${group.size - 1} copy/copies from your phone? This cannot be undone.",
+            message = "Keep ${keep?.name ?: "one copy"} (${keep?.storage?.label ?: ""}). " +
+                "Other copies move to Labs > Trash for 30 days.",
             confirmLabel = "Merge",
             confirmTint = p.accent,
             onConfirm = { vm.mergeDeviceGroup(group, keepId) },
@@ -269,11 +276,12 @@ fun DeviceContactsTab(
 
     if (showStores) {
         StoresSheet(
-            current = state.storageFilter,
-            hidden = state.hiddenStores,
-            counts = storageCounts(state),
-            onSelect = { vm.setStorageFilter(it) },
-            onToggleHidden = { vm.toggleHiddenStore(it) },
+            storages = state.storages,
+            hiddenKeys = state.hiddenStorageKeys,
+            hiddenKinds = state.hiddenKinds,
+            activeKey = state.storageKeyFilter,
+            onSelect = { vm.setStorageKeyFilter(it) },
+            onToggleStorage = { vm.toggleHiddenStorage(it) },
             onDismiss = { showStores = false }
         )
     }
