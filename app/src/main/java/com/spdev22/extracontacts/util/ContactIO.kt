@@ -17,7 +17,7 @@ import org.json.JSONObject
  * number (a contact's 2nd number is its own field, never joined into the
  * first), and a BDAY. The JSON backup is now an object
  * `{version, contacts, categories}` so it also keeps `createdAt` (sort order
- * and "Recently added" survive a restore) and orphan categories — categories
+ * and "Recent" survive a restore) and orphan categories — categories
  * that exist in the app but are not attached to any contact yet. The old
  * plain-array JSON backups still import fine.
  */
@@ -52,6 +52,9 @@ object ContactIO {
             if (c.notes.isNotBlank()) {
                 sb.append("NOTE:").append(escapeVCard(c.notes)).append("\r\n")
             }
+            if (c.lifeLimitAt > 0L) {
+                sb.append("X-LIFELIMIT:").append(c.lifeLimitAt).append("\r\n")
+            }
             sb.append("END:VCARD\r\n")
         }
         return sb.toString()
@@ -59,7 +62,7 @@ object ContactIO {
 
     fun toCsv(contacts: List<ExtraContact>): String {
         val sb = StringBuilder()
-        sb.append("Name,Phone,Email,Categories,Notes,Birthday,Extra Phones\r\n")
+        sb.append("Name,Phone,Email,Categories,Notes,Birthday,Extra Phones,LifeLimit At\r\n")
         for (c in contacts) {
             sb.append(csv(c.name)).append(',')
                 .append(csv(c.phone)).append(',')
@@ -67,7 +70,9 @@ object ContactIO {
                 .append(csv(c.tags.joinToString("; "))).append(',')
                 .append(csv(c.notes)).append(',')
                 .append(csv(Birthday.toInput(c.birthday))).append(',')
-                .append(csv(c.extraPhones.joinToString("; "))).append("\r\n")
+                .append(csv(c.extraPhones.joinToString("; "))).append(',')
+                .append(csv(if (c.lifeLimitAt > 0L) c.lifeLimitAt.toString() else ""))
+                .append("\r\n")
         }
         return sb.toString()
     }
@@ -91,6 +96,7 @@ object ContactIO {
                     put("createdAt", c.createdAt)
                     put("extraPhones", JSONArray(c.extraPhones))
                     put("birthday", c.birthday)
+                    put("lifeLimitAt", c.lifeLimitAt)
                 }
             )
         }
@@ -156,6 +162,7 @@ object ContactIO {
         var birthday = ""
         var categories: List<String> = emptyList()
         var notes = ""
+        var lifeLimitAt = 0L
         var inCard = false
 
         fun flush() {
@@ -170,12 +177,13 @@ object ContactIO {
                         extraPhones = phones.drop(1)
                             .map { PhoneUtils.normalize(it) }
                             .filter { it.isNotEmpty() }.distinct(),
-                        birthday = birthday
+                        birthday = birthday,
+                        lifeLimitAt = lifeLimitAt
                     )
                 )
             }
             name = ""; phones.clear(); email = ""; birthday = ""
-            categories = emptyList(); notes = ""
+            categories = emptyList(); notes = ""; lifeLimitAt = 0L
         }
 
         for (line in lines) {
@@ -184,7 +192,7 @@ object ContactIO {
                 upper.startsWith("BEGIN:VCARD") -> {
                     inCard = true
                     name = ""; phones.clear(); email = ""; birthday = ""
-                    categories = emptyList(); notes = ""
+                    categories = emptyList(); notes = ""; lifeLimitAt = 0L
                 }
                 upper.startsWith("END:VCARD") -> {
                     if (inCard) flush(); inCard = false
@@ -204,6 +212,8 @@ object ContactIO {
                     categories = splitTags(line.substringAfter(':', ""))
                 upper.startsWith("NOTE:") || upper.startsWith("NOTE;") ->
                     notes = unescapeVCard(line.substringAfter(':', ""))
+                upper.startsWith("X-LIFELIMIT") ->
+                    lifeLimitAt = line.substringAfter(':', "").trim().toLongOrNull() ?: 0L
             }
         }
         return out
@@ -240,6 +250,7 @@ object ContactIO {
         val noteIdx = header.indexOfFirst { it == "notes" || it == "note" }
         val bdayIdx = header.indexOfFirst { it == "birthday" }
         val extraPhonesIdx = header.indexOfFirst { it == "extra phones" || it == "extra phone" }
+        val lifeLimitIdx = header.indexOfFirst { it == "lifelimit at" || it == "lifelimit" }
 
         val dataRows = if (hasHeader) rows.drop(1) else rows
         for (row in dataRows) {
@@ -252,6 +263,7 @@ object ContactIO {
             val tagValue = if (hasHeader && tagsIdx >= 0) row.getOrNull(tagsIdx).orEmpty() else ""
             val bdayRaw = if (hasHeader && bdayIdx >= 0) row.getOrNull(bdayIdx).orEmpty() else ""
             val extraRaw = if (hasHeader && extraPhonesIdx >= 0) row.getOrNull(extraPhonesIdx).orEmpty() else ""
+            val lifeRaw = if (hasHeader && lifeLimitIdx >= 0) row.getOrNull(lifeLimitIdx).orEmpty() else ""
             out.add(
                 ExtraContact(
                     name = name.ifBlank { phone },
@@ -262,7 +274,8 @@ object ContactIO {
                     birthday = Birthday.parseInput(bdayRaw) ?: parseBday(bdayRaw),
                     extraPhones = splitTags(extraRaw)
                         .map { PhoneUtils.normalize(it) }
-                        .filter { it.isNotEmpty() }.distinct()
+                        .filter { it.isNotEmpty() }.distinct(),
+                    lifeLimitAt = lifeRaw.trim().toLongOrNull() ?: 0L
                 )
             )
         }
@@ -271,7 +284,7 @@ object ContactIO {
 
     /**
      * Accepts both the old plain-array backups and the object format.
-     * `createdAt` is restored when present, so "Recently added" sorting and
+     * `createdAt` is restored when present, so "Recent" sorting and
      * the original add order survive a restore.
      */
     fun parseJson(content: String): List<ExtraContact> {
@@ -317,7 +330,8 @@ object ContactIO {
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                         email = o.optString("email"),
                         extraPhones = extraPhones.distinct(),
-                        birthday = o.optString("birthday")
+                        birthday = o.optString("birthday"),
+                        lifeLimitAt = o.optLong("lifeLimitAt", 0L)
                     )
                 )
             }
