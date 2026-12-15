@@ -3,6 +3,7 @@ package com.spdev22.extracontacts
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,17 +24,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spdev22.extracontacts.ui.AppRoot
 import com.spdev22.extracontacts.ui.AppViewModel
+import com.spdev22.extracontacts.util.ReminderScheduler
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private var requestedTab by mutableStateOf<Int?>(null)
+    private var requestedSection by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        readOpenRequest(intent)
         installCrashCapture()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val crashReport = readCrashReport()
         setContent {
             val vm: AppViewModel = viewModel()
-            AppRoot(vm)
+            AppRoot(vm, requestedTab, requestedSection)
             var showCrash by remember { mutableStateOf(crashReport != null) }
             if (showCrash && crashReport != null) {
                 AlertDialog(
@@ -67,6 +73,20 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readOpenRequest(intent)
+    }
+
+    private fun readOpenRequest(intent: Intent?) {
+        if (intent == null) return
+        if (intent.hasExtra(ReminderScheduler.EXTRA_OPEN_TAB)) {
+            requestedTab = intent.getIntExtra(ReminderScheduler.EXTRA_OPEN_TAB, 2)
+            requestedSection = intent.getStringExtra(ReminderScheduler.EXTRA_OPEN_SECTION)
         }
     }
 
