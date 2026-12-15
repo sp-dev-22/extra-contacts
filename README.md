@@ -8,7 +8,7 @@ sync, never leave the device, and never show up in WhatsApp or any other app.
 
 > Private, offline — kept out of your phonebook.
 
-Package: `com.spdev22.extracontacts` · Version 0.1.1 (2) · minSdk 26 (Android 8) · targetSdk 35
+Package: `com.spdev22.extracontacts` · Version 0.1.2 (3) · minSdk 26 (Android 8) · targetSdk 35
 
 
 ## Features
