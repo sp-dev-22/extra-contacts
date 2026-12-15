@@ -253,7 +253,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onPermissionResult(granted: Boolean) {
         _state.update { it.copy(hasPermission = granted) }
-        if (granted) loadDeviceContacts() else say("Contacts permission denied")
+        if (granted) {
+            registerDeviceObserver()
+            loadDeviceContacts()
+        } else {
+            say("Contacts permission denied")
+        }
     }
 
     /**
@@ -700,6 +705,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * a short debounce — no manual Reload needed any more.
      */
     private fun registerDeviceObserver() {
+        if (deviceObserver != null) return
+        // Registering an observer on the contacts provider itself requires
+        // READ_CONTACTS / WRITE_CONTACTS — without permission it throws
+        // SecurityException and crashes the app on launch. Only register
+        // once permission is granted (see onPermissionResult).
+        if (!hasContactsPermission()) return
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 if (!hasContactsPermission()) return
@@ -710,10 +721,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        getApplication<Application>().contentResolver.registerContentObserver(
-            ContactsContract.Contacts.CONTENT_URI, true, observer
-        )
-        deviceObserver = observer
+        runCatching {
+            getApplication<Application>().contentResolver.registerContentObserver(
+                ContactsContract.Contacts.CONTENT_URI, true, observer
+            )
+        }.onSuccess { deviceObserver = observer }
     }
 
     fun deleteDeviceContact(dc: DeviceContact) {
