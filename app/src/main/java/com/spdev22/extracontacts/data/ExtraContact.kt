@@ -86,8 +86,9 @@ object Birthday {
  * a comma-separated string, so a comma is not allowed inside a name.
  *
  * Category names are case-insensitive: "Family" and "family" are the same
- * tag. [join] and [parse] de-duplicate ignoring case, keeping the first
- * casing seen, so the list never sprouts near-identical twins.
+ * tag. [join] and [parse] de-duplicate ignoring case (preferring the
+ * capitalised spelling, e.g. "Family" over "family"), so the list never
+ * sprouts near-identical twins.
  */
 object Tags {
     private const val SEP = ","
@@ -96,16 +97,26 @@ object Tags {
         name.trim().replace(SEP, " ").replace("\n", " ").replace("\r", " ").trim()
 
     fun parse(raw: String?): List<String> =
-        (raw ?: "").split(SEP)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
+        dedupe((raw ?: "").split(SEP).map { it.trim() }.filter { it.isNotEmpty() })
 
     fun join(tags: List<String>): String =
-        tags.map { clean(it) }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-            .joinToString(SEP)
+        dedupe(tags.map { clean(it) }.filter { it.isNotEmpty() }).joinToString(SEP)
+
+    /** Case-insensitive de-duplication, preferring a capitalised spelling. */
+    private fun dedupe(names: List<String>): List<String> {
+        val byKey = LinkedHashMap<String, String>()
+        for (name in names) {
+            val key = name.lowercase()
+            val existing = byKey[key]
+            if (existing == null ||
+                (existing.firstOrNull()?.isLowerCase() == true &&
+                    name.firstOrNull()?.isUpperCase() == true)
+            ) {
+                byKey[key] = name
+            }
+        }
+        return byKey.values.toList()
+    }
 
     /** Canonical form used when comparing two tag names. */
     fun same(a: String, b: String): Boolean = a.trim().lowercase() == b.trim().lowercase()
