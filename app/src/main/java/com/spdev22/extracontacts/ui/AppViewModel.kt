@@ -220,7 +220,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshExtra()
         refreshTags()
         _state.update { it.copy(hasPermission = hasContactsPermission()) }
-        registerDeviceObserver()
+        // Registering the contacts observer is not needed for the first
+        // frame; keep startup as light as possible on low-end phones.
+        viewModelScope.launch {
+            delay(1_500)
+            registerDeviceObserver()
+        }
     }
 
     override fun onCleared() {
