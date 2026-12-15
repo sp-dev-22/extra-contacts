@@ -1,0 +1,280 @@
+package com.spdev22.extracontacts.ui
+
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.spdev22.extracontacts.data.ContactSource
+import com.spdev22.extracontacts.data.DeviceContact
+import com.spdev22.extracontacts.ui.theme.LocalPalette
+import com.spdev22.extracontacts.util.IntentHelper
+
+@Composable
+fun DeviceContactsTab(
+    state: UiState,
+    vm: AppViewModel,
+    onAddRequested: () -> Unit,
+    onCall: (String) -> Unit
+) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+
+    var actionsFor by remember { mutableStateOf<DeviceContact?>(null) }
+    var confirmDelete by remember { mutableStateOf<DeviceContact?>(null) }
+    var pendingMerge by remember { mutableStateOf<Pair<List<DeviceContact>, Long>?>(null) }
+    var showStores by remember { mutableStateOf(false) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        vm.onPermissionResult(result[Manifest.permission.READ_CONTACTS] == true)
+    }
+
+    if (!state.hasPermission) {
+        Column(Modifier.fillMaxSize()) {
+            EmptyState(
+                icon = AppIcons.Shield,
+                title = "Device Contacts",
+                subtitle = "To show the contacts already on your phone — Phone, SIM, Gmail, " +
+                    "WhatsApp, Telegram — Extra Contacts needs permission to read them. " +
+                    "They stay on your device and are never uploaded.",
+                content = {
+                    Button(
+                        onClick = {
+                            permLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CONTACTS,
+                                    Manifest.permission.WRITE_CONTACTS,
+                                    Manifest.permission.CALL_PHONE
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent)
+                    ) {
+                        Text("Grant permission", color = Color.White)
+                    }
+                }
+            )
+        }
+        return
+    }
+
+    val selectionMode = state.deviceSelection.isNotEmpty()
+    val grouped = state.mergeFilter != MergeFilter.ALL
+    val storeOptions = listOf<ContactSource?>(null) + ContactSource.entries.toList()
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(ScreenPadding).padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterDropdown(
+                icon = AppIcons.Bookmark,
+                current = state.storageFilter,
+                options = storeOptions,
+                labelOf = { it?.label ?: "All Stores" },
+                countOf = { source ->
+                    if (source == null) state.device.count { it.source !in state.hiddenStores }
+                    else storageCounts(state)[source] ?: 0
+                },
+                onSelect = { vm.setStorageFilter(it) },
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = { showStores = true }) {
+                Icon(AppIcons.Filter, contentDescription = "Stores", tint = p.accentSoft)
+            }
+            IconButton(onClick = { vm.loadDeviceContacts() }) {
+                Icon(AppIcons.Refresh, contentDescription = "Reload", tint = p.textDim)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(ScreenPadding),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterDropdown(
+                icon = AppIcons.Sort,
+                current = state.mergeFilter,
+                options = MergeFilter.entries.toList(),
+                labelOf = { it.label },
+                countOf = { mergeCount(state, it) },
+                onSelect = { vm.setMergeFilter(it) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        SearchField(
+            value = state.deviceQuery,
+            hint = "Search contacts",
+            onValueChange = { vm.setDeviceQuery(it) },
+            modifier = Modifier.padding(ScreenPadding)
+        )
+        Spacer(Modifier.height(10.dp))
+
+        when {
+            state.loadingDevice && !state.deviceLoaded -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 60.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = p.accent)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Loading phone contacts…", color = p.textDim)
+                }
+            }
+
+            grouped -> {
+                val groups = remember(state) { mergeGroups(state) }
+                if (groups.isEmpty()) {
+                    EmptyState(
+                        icon = AppIcons.Check,
+                        title = "No duplicates",
+                        subtitle = "Nothing to merge in the current view. " +
+                            "Tip: hide a store to merge only within another one."
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(groups) { group ->
+                            DuplicateGroupCard(
+                                title = if (state.mergeFilter == MergeFilter.DUPLICATE_NAMES)
+                                    "Duplicate Name" else "Duplicate Number",
+                                items = group,
+                                keyOf = { it.contactId },
+                                nameOf = { it.name },
+                                numberOf = { it.phone },
+                                onMerge = { keep -> pendingMerge = group to keep },
+                                onCall = { onCall(it.phone) },
+                                onDelete = { vm.deleteDeviceContact(it) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val visible = remember(state) { deviceVisibleList(state) }
+                if (visible.isEmpty()) {
+                    EmptyState(
+                        icon = AppIcons.Contacts,
+                        title = "No device contacts to show",
+                        subtitle = if (state.hiddenStores.isNotEmpty())
+                            "Some stores are hidden. Open Stores to unhide them."
+                        else "Nothing matches your search or store filter.",
+                        content = {
+                            Button(
+                                onClick = onAddRequested,
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent)
+                            ) {
+                                Text("Add phone contact", color = Color.White)
+                            }
+                        }
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(visible, key = { it.rawContactId }) { contact ->
+                            DeviceContactCard(
+                                contact = contact,
+                                selectionMode = selectionMode,
+                                selected = contact.contactId in state.deviceSelection,
+                                onClick = {
+                                    if (selectionMode) vm.toggleDeviceSelection(contact.contactId)
+                                    else actionsFor = contact
+                                },
+                                onLongClick = { vm.toggleDeviceSelection(contact.contactId) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actionsFor?.let { contact ->
+        DeviceActionsSheet(
+            contact = contact,
+            onDismiss = { actionsFor = null },
+            onCall = { onCall(contact.phone) },
+            onWhatsapp = { IntentHelper.whatsapp(context, contact.phone) },
+            onSms = { IntentHelper.sms(context, contact.phone) },
+            onSaveToExtra = { vm.saveDeviceContact(contact) },
+            onOpenInContacts = {
+                IntentHelper.openInContacts(context, contact.contactId, contact.lookupKey)
+            },
+            onEditInContacts = {
+                IntentHelper.editInContacts(context, contact.contactId, contact.lookupKey)
+            },
+            onShare = { IntentHelper.share(context, "${contact.name}\n${contact.phone}") },
+            onDelete = { confirmDelete = contact }
+        )
+    }
+
+    confirmDelete?.let { contact ->
+        ConfirmDialog(
+            title = "Delete from device?",
+            message = "Remove ${contact.name} from your phone's contacts? This cannot be undone.",
+            onConfirm = { vm.deleteDeviceContact(contact) },
+            onDismiss = { confirmDelete = null }
+        )
+    }
+
+    pendingMerge?.let { (group, keepId) ->
+        val keep = group.firstOrNull { it.contactId == keepId }
+        ConfirmDialog(
+            title = "Merge duplicates?",
+            message = "Keep ${keep?.name ?: "one copy"} and delete the other " +
+                "${group.size - 1} copy/copies from your phone? This cannot be undone.",
+            confirmLabel = "Merge",
+            confirmTint = p.accent,
+            onConfirm = { vm.mergeDeviceGroup(group, keepId) },
+            onDismiss = { pendingMerge = null }
+        )
+    }
+
+    if (showStores) {
+        StoresSheet(
+            current = state.storageFilter,
+            hidden = state.hiddenStores,
+            counts = storageCounts(state),
+            onSelect = { vm.setStorageFilter(it) },
+            onToggleHidden = { vm.toggleHiddenStore(it) },
+            onDismiss = { showStores = false }
+        )
+    }
+}
