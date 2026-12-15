@@ -1,150 +1,114 @@
 # Extra Contacts
 
-A private, offline contact store for Android, built with Kotlin and Jetpack Compose.
+A private, offline contact manager for Android, built with Kotlin and Jetpack Compose.
 
-**Extra Contacts** keeps the contacts you don't want in your main phonebook — vendors, clients,
-one-time numbers, work contacts — in a completely separate, isolated local database. They never
-sync, never leave the device, and never show up in WhatsApp or any other app.
+**Extra Contacts** keeps contacts you do not want in your main phonebook in a
+separate on-device database. It can also manage real Phonebook storages (Phone,
+SIM, Gmail and other accounts exposed by Android) without an INTERNET permission.
 
-> Private, offline — kept out of your phonebook.
+Package: `com.spdev22.extracontacts` · Version 0.2.0 (4) · minSdk 26 · targetSdk 35
 
-Package: `com.spdev22.extracontacts` · Version 0.1.2 (3) · minSdk 26 (Android 8) · targetSdk 35
-
-
-## Features
-
-### Two tabs
+## Three bottom tabs
 
 | Tab | What it is | Permissions |
 | --- | --- | --- |
-| **Extra Contacts** | Your private list, stored in an isolated on-device SQLite database | **Zero** |
-| **Device Contacts** | Your real phone contacts (Phone, SIM, Gmail, WhatsApp, Telegram …) | `READ_CONTACTS` |
+| **Extra Contacts** | Private isolated SQLite list | Zero for the list itself |
+| **Phonebook Contacts** | Real raw contacts from Phone/SIM/Gmail/WhatsApp/Telegram/other | Contacts |
+| **Labs** | Trash, LifeLimit, Advanced Storage, Settings | Notifications/alarm for reminders |
 
-### Extra Contacts tab
-- Add / edit / delete contacts, with **Undo** after a delete (Snackbar)
-- **Email** and optional **birthday (DD/MM)** fields; birthdays get an
-  offline in-app reminder on the day
-- **Categories** — user-defined: create your own, attach several to a contact, and search or
-  filter by them. (The old fixed Office/College/Client/Family/Other list is gone.)
-  Categories can be renamed, and names are case-insensitive ("Family" =
-  "family").
-- Smart number handling — a bare 10-digit number gets `+91` added automatically; numbers that
-  already carry a country code are left exactly as typed
-- Search by name / number / notes / category / email, pin to top, call, WhatsApp, message, share,
-  and **Save to Device Contacts** (single contact)
-- **Sort** by Name or Recently added
-- **Two filter blocks:** `Merge` (`All Extra`, `Dup Numbers`, `Dup Names`, `Pinned`) and
-  `Categories` (`All Categories` + each of your categories)
-- Duplicate views group the copies together and offer a one-tap **merge** (keeps the one you pick,
-  and keeps the others' notes, categories, numbers and email)
-- Batch select — **Select all**, **Copy**, **Move** and **Delete** (multi-contact)
-- Import / export: vCard (`.vcf`), Spreadsheet (`.csv`), JSON backup (`.json`), with a
-  "skip duplicates" option on import (number match only; categories included in all three formats)
+## Extra Contacts
 
-### Device Contacts tab
-- Grant-permission screen explaining why the permission is needed
-  (`READ_CONTACTS`, `WRITE_CONTACTS`, `CALL_PHONE`)
-- Call, WhatsApp, message, **Save to Extra Contacts** (single contact, email kept), open / edit in the
-  system contacts, share, delete
-- Batch select — **Select all**, **Copy**, **Move** and **Delete** (multi-contact)
-- Merging duplicates asks for confirmation first
-- The list refreshes itself when the phonebook changes outside the app
+- Add/edit/pin/search/call/WhatsApp/message/share; email, birthday, notes,
+  extra numbers and tags
+- Compact fixed-size filters: All / Dup No. / Dup Name / Pinned, All Tags,
+  Search, Name / Recent
+- Duplicate merge preserves useful fields; removed copies go to Trash
+- Batch Copy to…, Move to…, Delete to Trash
+- Separate **Extra import/export** only (vCard/CSV/JSON)
 
-### Save vs Copy vs Move
-- **Save** — from a single contact's action sheet. Adds it to the other side; the original stays.
-- **Copy** — from the selection bar. Adds every selected contact to the other side; originals stay.
-- **Move** — from the selection bar. Adds them to the other side and removes the originals.
+## Phonebook Contacts
 
-The destination is implied by the tab (Extra tab → Device, and vice versa) and is spelled out in
-the confirmation dialog.
+- Actual storages/accounts and counts from Android's contacts provider. SIM or
+  Gmail shows unavailable if the provider does not expose it; accounts are not
+  invented.
+- Each row is one raw contact. Copy/Move/Delete/Merge touch only that storage
+  copy, never the whole aggregated person.
+- Add dialog storage selector defaults to Labs default save storage.
+- Separate **Phonebook import/export**: export All or one storage/account;
+  import to a chosen writable storage with skip-duplicates.
+- WhatsApp/Telegram are source-only and cannot be destinations.
 
-### Two independent filter blocks on each tab
-This is what the previous version was missing:
+## Copy, Move, default storage
 
-- **Extra Contacts tab:** a `Merge` block and a `Tags` block (plus search over names, numbers,
-  notes and tags).
-- **Device Contacts tab:** a `Storage` block and a `Merge` block.
+Destination chooser supports Extra/Phone/SIM/Gmail/other writable accounts
+(e.g. Extra → SIM, Phone → SIM, SIM → Phone, Phone → Gmail). Destination
+inserts are verified before success. Move deletes source only after verified
+success. Duplicate primary numbers in destination are skipped and reported.
 
-1. **Storage block** (Device) — `All Stores`, `Phone Storage`, `SIM`, `Gmail / Google`, `WhatsApp`,
-   `Telegram`, `Other`. Every store also has a **Hide** toggle: a hidden store disappears from the
-   list entirely.
-2. **Merge block** — `All Device Contacts`, `Duplicate Numbers`, `Duplicate Names`.
+SIM usually keeps only name + one number; extra fields may not carry, and Move
+keeps a Trash backup when fields would be lost. Gmail may sync to your Google
+account through Android sync, even though this app has no INTERNET permission.
+Quick Save uses the default save storage.
 
-The two blocks compose: the merge filter only ever sees contacts that survived the storage filter
-and the hidden stores, so duplicates can be merged *within a single store* — merge only SIM, or
-only WhatsApp, by name or by number. Hidden stores are excluded from merging too.
+## Labs
 
-**Import / Export** sits in the header, so both tabs have room for their two filter layers.
+### Trash
 
-### Day / night
-A toggle in the top bar cycles **System → Dark → Light** (or pick one in
-Import & Export → Settings). The choice is remembered. There are no separate colour presets.
+Manual/batch delete, merge removed copies and LifeLimit Delete go to Trash.
+Filter All/Extra/Phonebook; restore, delete forever, empty, Keep 30 Days.
+Phonebook restore uses its snapshot and original account if available,
+otherwise Phone/local with an honest message.
 
----
+**Auto-delete is fixed at 30 days only** — no 7/90/Never/custom setting.
+System alerts at 3, 2 and 1 day before permanent deletion, grouped by due day,
+with Restore / Delete Now / Keep 30 Days. Tapping opens Labs > Trash. If
+notifications are off, Labs still shows countdown/auto-delete date.
 
-## Privacy by design
+### LifeLimit
 
-- No Firebase, no Google Play Core, no analytics
-- **No INTERNET permission at all** — the app cannot go online
-- Only `READ_CONTACTS`, `WRITE_CONTACTS` and `CALL_PHONE` are requested,
-  and only for the Device Contacts tab
-- Small APK (~9 MB)
+Set at add/edit/action sheet/Labs, with presets and custom minutes/hours/days.
+Due notification offers exactly Delete, Delay (1H), Skip (Not Delete). Delete
+moves to Trash. Tap opens Labs > LifeLimit. Exact alarms when allowed,
+otherwise reminders may be late; Labs shows status.
 
----
+### Advanced Storage
 
+Storage counts, default save storage, transfer-all Copy/Move with preview, and
+merge across 2+ storages by number/name with preview and optional keeper.
+Default keeper priority: Extra > Gmail > Phone > SIM > Other >
+WhatsApp/Telegram. Removed copies go to Trash; keeper failure deletes nothing.
 
-## Large address books
+### Settings
 
-The old build choked once the phone had a large contact list. Here the whole provider query runs on
-a background thread, rows are streamed into a plain list with **no row cap**, and the UI uses a lazy
-list — so hundreds or thousands of contacts load without crashing.
+Theme, birthday reminders, notification/exact-alarm status, backup guidance.
 
----
+## Privacy, migration, limits
+
+- No INTERNET, Firebase or analytics
+- Contacts/call only for Phonebook; notification/alarm/boot only for reminders
+- DB v1 → v2 is additive (Trash + LifeLimit tables); Extra data is not dropped
+- SIM/Gmail write behaviour depends on OEM/provider and may reject or transform
+  fields
+- Clearing data/uninstall removes Extra/Trash/LifeLimit; export backup first
 
 ## Building
 
-### With GitHub Actions (no setup needed)
-Every push to `main` builds a **signed release** APK plus a debug APK:
+GitHub Actions runs unit tests, then builds debug + R8 release APKs. Until a
+fixed keystore is configured in repository secrets, release is debug-key signed
+for testing; set up stable signing before real-data reliance.
 
-1. Open the **Actions** tab of this repository
-2. Pick the latest **Build APK** run
-3. Download the **extra-contacts-release-apk** artifact
-
-The release APK is optimised (R8) and non-debuggable. If the repository's
-Actions secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
-`KEY_PASSWORD`) are set, it is signed with that fixed keystore; until then it
-is signed with the debug key so it stays installable for testing. Install the
-release APK (`app-release.apk`) — the debug build starts very slowly on
-low-end phones.
-
-Pushing a tag such as `v0.1.0` also attaches both APKs to a GitHub Release.
-
-### Locally
-Requirements: JDK 17 and the Android SDK (platform 35, build-tools 35).
+Local: JDK 17, Android SDK 35.
 
 ```bash
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 gradle assembleDebug
-# output: app/build/outputs/apk/debug/app-debug.apk
 ```
-
-Without the keystore environment variables, `assembleRelease` produces an unsigned APK; set
-`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` to sign it.
-
----
 
 ## Tech
 
-- Kotlin 2.0.21, Jetpack Compose (Material 3), AGP 8.7.2, Gradle 8.9
-- Plain `SQLiteOpenHelper` for the offline store (no annotation processing, no extra dependencies)
-- Hand-rolled vector icons to keep the APK small
-- Unit tests under `app/src/test/` (JUnit 4) — run in CI before the build, with Android Lint
-
-## Notes
-
-- Extra Contacts data lives only in the app's private storage. Clearing the app's data or
-  uninstalling it removes those contacts — export a backup first.
+Kotlin 2.0.21, Compose Material 3, AGP 8.7.2, Gradle 8.9, SQLiteOpenHelper,
+AlarmManager + BroadcastReceiver, hand-rolled icons, JUnit 4 tests.
 
 ## License
 
-PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE). Personal, noncommercial use is permitted; commercial use is not.
+PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE).
