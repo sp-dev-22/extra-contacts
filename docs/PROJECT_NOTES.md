@@ -12,7 +12,7 @@ Everything a future session needs to keep working on this app. Read this first.
 | Package / applicationId | `com.spdev22.extracontacts` |
 | App name | Extra Contacts |
 | Tagline | Private, offline — kept out of your phonebook |
-| Version | **0.1.0** (versionCode **1**) |
+| Version | **0.1.1** (versionCode **2**) |
 | SDK | minSdk **26** (Android 8) · targetSdk **35** · compileSdk **35** |
 | Owner | Somdatt Prajapat (`sp-dev-22`) |
 | License | PolyForm Noncommercial 1.0.0 (see `LICENSE`) |
@@ -131,4 +131,5 @@ are excluded from merging too.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.1.1 (2) | 2026-12-16 | Startup fix: optimised (R8, non-debuggable) release build signed with the debug key until a fixed release keystore is configured — the debug build ANR’d on launch on a low-end Android Go phone. In-app crash capture with a copyable report on next launch. Contacts observer registration deferred off the first frame. |
 | 0.1.0 (1) | 2026-12-15 | Fresh start. Private offline contacts store (Extra + Device tabs, categories, duplicate merge with notes/categories/numbers/email preserved, vCard/CSV/JSON import-export, email + extra numbers + birthday, delete Undo, backup reminder, System/Dark/Light theme), unit tests + lint in CI, PolyForm Noncommercial license. |
