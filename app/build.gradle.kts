@@ -12,8 +12,8 @@ android {
         applicationId = "com.spdev22.extracontacts"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -34,14 +34,21 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // Optimised, non-debuggable build: the debug build is far too
+            // slow to start on low-end Android Go phones (ANR on launch).
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (keystorePath != null) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (keystorePath != null) {
+                signingConfigs.getByName("release")
+            } else {
+                // No release keystore configured yet: sign with the debug
+                // key so the optimised APK is still installable for testing.
+                // Replace with a fixed release keystore before real use.
+                signingConfigs.getByName("debug")
             }
         }
         debug {

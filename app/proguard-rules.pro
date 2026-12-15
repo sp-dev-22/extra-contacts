@@ -1,3 +1,4 @@
-# Minification is off for this build, so no custom rules are required.
-# Kept for future use if shrinkResources / R8 is enabled.
+# R8 is enabled for release builds. Compose / AndroidX ship their own
+# consumer rules; no custom keep rules are needed for this app (no
+# reflection, no serialisation frameworks).
 -dontwarn org.jetbrains.annotations.**
