@@ -9,7 +9,7 @@ import java.util.Calendar
  * multi-value categorisation). Internally — and in the SQLite column — it is
  * still called `tags` for backward compatibility with existing databases.
  *
- * Fields include [email] (kept when copying from Device Contacts),
+ * Fields include [email] (kept when copying from Phonebook Contacts),
  * [extraPhones] (a contact's 2nd, 3rd... numbers — stored separately, never
  * joined into [phone]) and [birthday] (stored as "MM-dd", e.g. "12-05").
  */
@@ -23,7 +23,9 @@ data class ExtraContact(
     val createdAt: Long = System.currentTimeMillis(),
     val email: String = "",
     val extraPhones: List<String> = emptyList(),
-    val birthday: String = ""
+    val birthday: String = "",
+    /** Active LifeLimit due time, populated from the life_limits table. 0 = none. */
+    val lifeLimitAt: Long = 0L
 )
 
 /**

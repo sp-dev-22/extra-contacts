@@ -11,8 +11,8 @@ enum class ThemeMode(val label: String) {
 
 /**
  * Tiny wrapper over SharedPreferences for the pieces of app state that must
- * survive restarts: the theme choice, the hidden stores, the last backup
- * time and the birthday-reminder switch.
+ * survive restarts: the theme choice, the hidden stores, default save storage,
+ * the last backup time and the birthday-reminder switch.
  */
 class Prefs(context: Context) {
     private val sp = context.applicationContext
@@ -36,7 +36,7 @@ class Prefs(context: Context) {
             themeMode = if (value) ThemeMode.DARK else ThemeMode.LIGHT
         }
 
-    /** Stores the user has chosen to hide from the Device Contacts tab. */
+    /** Stores the user has chosen to hide from the Phonebook Contacts tab. */
     var hiddenStores: Set<String>
         get() = sp.getStringSet("hidden_stores", emptySet()) ?: emptySet()
         set(value) = sp.edit().putStringSet("hidden_stores", value).apply()
@@ -45,6 +45,12 @@ class Prefs(context: Context) {
     var lastBackupAt: Long
         get() = sp.getLong("last_backup_at", 0L)
         set(value) = sp.edit().putLong("last_backup_at", value).apply()
+
+    /** Actual storage key used for new/default saves. Extra is the safe fallback. */
+    var defaultStorageKey: String
+        get() = sp.getString("default_storage_key", ContactStorage.EXTRA.key)
+            ?: ContactStorage.EXTRA.key
+        set(value) = sp.edit().putString("default_storage_key", value).apply()
 
     /** Birthday reminder on launch (offline, in-app only). Default on. */
     var birthdayReminderEnabled: Boolean

@@ -12,9 +12,8 @@ import com.spdev22.extracontacts.util.PhoneUtils
  * plus the user's tag list. It lives entirely inside the app's sandbox —
  * nothing is ever synced.
  *
- * DB_VERSION 1: the complete schema (categories/tags, email, extra
- * numbers and birthday included from the start). Future upgrades must be
- * in-place ALTER TABLEs — data is never dropped.
+ * DB_VERSION 2 adds Trash snapshots and LifeLimit reminders. Upgrades are
+ * in-place CREATE/ALTER operations only — existing Extra data is never dropped.
  */
 class ContactDb(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
@@ -36,13 +35,51 @@ class ContactDb(context: Context) :
             )
             """.trimIndent()
         )
-        db.execSQL("CREATE TABLE IF NOT EXISTS $TAGS_TABLE ($COL_TAG_NAME TEXT PRIMARY KEY)")
+        ensureV2Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // No migrations yet (DB_VERSION 1). Future upgrades: in-place
-        // ALTER TABLEs only, never drop user data.
+        // v1 -> v2 is additive only. Never drop or recreate the contacts table.
+        ensureV2Tables(db)
+    }
+
+    private fun ensureV2Tables(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS $TAGS_TABLE ($COL_TAG_NAME TEXT PRIMARY KEY)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TRASH_TABLE (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_KIND TEXT NOT NULL,
+                $COL_NAME TEXT NOT NULL,
+                $COL_PHONE TEXT NOT NULL DEFAULT '',
+                $COL_PAYLOAD TEXT NOT NULL,
+                $COL_DELETED_AT INTEGER NOT NULL,
+                $COL_AUTO_DELETE_AT INTEGER NOT NULL DEFAULT 0,
+                $COL_WARNING_MASK INTEGER NOT NULL DEFAULT 0,
+                $COL_REASON TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $LIFE_TABLE (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_KIND TEXT NOT NULL,
+                $COL_EXTRA_ID INTEGER NOT NULL DEFAULT 0,
+                $COL_RAW_CONTACT_ID INTEGER NOT NULL DEFAULT 0,
+                $COL_CONTACT_ID INTEGER NOT NULL DEFAULT 0,
+                $COL_LOOKUP_KEY TEXT NOT NULL DEFAULT '',
+                $COL_NAME TEXT NOT NULL,
+                $COL_PHONE TEXT NOT NULL DEFAULT '',
+                $COL_ACCOUNT_TYPE TEXT NOT NULL DEFAULT '',
+                $COL_ACCOUNT_NAME TEXT NOT NULL DEFAULT '',
+                $COL_STORAGE_KEY TEXT NOT NULL DEFAULT '',
+                $COL_STORAGE_LABEL TEXT NOT NULL DEFAULT '',
+                $COL_DUE_AT INTEGER NOT NULL,
+                $COL_CREATED INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     // ---- reads -----------------------------------------------------------
@@ -80,7 +117,12 @@ class ContactDb(context: Context) :
         birthday = optString(COL_BIRTHDAY)
     )
 
-    /** Columns added in v3 may be absent on a database mid-upgrade; read safe. */
+    private fun Cursor.optLong(col: String): Long {
+        val idx = getColumnIndex(col)
+        return if (idx < 0 || isNull(idx)) 0L else getLong(idx)
+    }
+
+    /** Columns added later may be absent on a database mid-upgrade; read safe. */
     private fun Cursor.optString(col: String): String {
         val idx = getColumnIndex(col)
         return if (idx < 0 || isNull(idx)) "" else getString(idx).orEmpty()
@@ -156,6 +198,305 @@ class ContactDb(context: Context) :
         val values = ContentValues().apply { put(COL_PINNED, if (pinned) 1 else 0) }
         writableDatabase.update(TABLE, values, "$COL_ID = ?", arrayOf(id.toString()))
     }
+
+
+    // ---- Trash -----------------------------------------------------------
+
+    fun insertTrash(item: TrashItem): Long =
+        writableDatabase.insert(TRASH_TABLE, null, item.toTrashValues())
+
+    fun trashItems(): List<TrashItem> {
+        val out = ArrayList<TrashItem>()
+        readableDatabase.query(
+            TRASH_TABLE, null, null, null, null, null,
+            "$COL_DELETED_AT DESC, $COL_ID DESC"
+        ).use { c -> while (c.moveToNext()) c.toTrashItem()?.let { out.add(it) } }
+        return out
+    }
+
+    fun trashItem(id: Long): TrashItem? {
+        readableDatabase.query(
+            TRASH_TABLE, null, "$COL_ID = ?", arrayOf(id.toString()), null, null, null
+        ).use { c -> return if (c.moveToFirst()) c.toTrashItem() else null }
+    }
+
+    fun deleteTrash(id: Long): Boolean =
+        writableDatabase.delete(TRASH_TABLE, "$COL_ID = ?", arrayOf(id.toString())) > 0
+
+    fun deleteTrashBatch(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        val db = writableDatabase
+        var count = 0
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                if (db.delete(TRASH_TABLE, "$COL_ID = ?", arrayOf(id.toString())) > 0) count++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return count
+    }
+
+    fun clearTrash(): Int = writableDatabase.delete(TRASH_TABLE, null, null)
+
+    fun updateTrashSchedule(
+        id: Long,
+        deletedAt: Long,
+        autoDeleteAt: Long,
+        warningMask: Int
+    ): Boolean {
+        val values = ContentValues().apply {
+            put(COL_DELETED_AT, deletedAt)
+            put(COL_AUTO_DELETE_AT, autoDeleteAt)
+            put(COL_WARNING_MASK, warningMask)
+        }
+        return writableDatabase.update(
+            TRASH_TABLE, values, "$COL_ID = ?", arrayOf(id.toString())
+        ) > 0
+    }
+
+    fun markTrashWarning(id: Long, warningBit: Int) {
+        val item = trashItem(id) ?: return
+        val values = ContentValues().apply {
+            put(COL_WARNING_MASK, item.warningMask or warningBit)
+        }
+        writableDatabase.update(TRASH_TABLE, values, "$COL_ID = ?", arrayOf(id.toString()))
+    }
+
+    /**
+     * Atomically snapshots an Extra contact into Trash and removes the active
+     * row. Its LifeLimit is cancelled, but the due time stays in the snapshot
+     * so a restore can recreate it if it is still in the future.
+     */
+    fun moveExtraToTrash(
+        contact: ExtraContact,
+        autoDeleteAt: Long,
+        reason: String = "Deleted"
+    ): Long {
+        val db = writableDatabase
+        var trashId = -1L
+        db.beginTransaction()
+        try {
+            val due = if (contact.lifeLimitAt > 0L) contact.lifeLimitAt
+            else lifeLimitForExtra(contact.id)?.dueAt ?: 0L
+            val snapshot = ContactSnapshot.fromExtra(contact.copy(lifeLimitAt = due))
+            trashId = db.insert(
+                TRASH_TABLE, null,
+                TrashItem(
+                    snapshot = snapshot,
+                    autoDeleteAt = autoDeleteAt,
+                    reason = reason
+                ).toTrashValues()
+            )
+            if (trashId != -1L) {
+                db.delete(TABLE, "$COL_ID = ?", arrayOf(contact.id.toString()))
+                db.delete(
+                    LIFE_TABLE,
+                    "$COL_KIND = ? AND $COL_EXTRA_ID = ?",
+                    arrayOf(ContactKind.EXTRA.name, contact.id.toString())
+                )
+                db.setTransactionSuccessful()
+            }
+        } finally {
+            db.endTransaction()
+        }
+        return trashId
+    }
+
+    fun moveExtraBatchToTrash(
+        contacts: List<ExtraContact>,
+        autoDeleteAt: Long,
+        reason: String = "Deleted"
+    ): List<Long> {
+        val ids = ArrayList<Long>()
+        for (contact in contacts) {
+            val id = moveExtraToTrash(contact, autoDeleteAt, reason)
+            if (id != -1L) ids.add(id)
+        }
+        return ids
+    }
+
+    /**
+     * Restores an Extra Trash item. The original id is reused when free;
+     * otherwise a new id is assigned rather than overwriting another contact.
+     * Returns the restored Extra id, or -1 when the item is not Extra.
+     */
+    fun restoreTrashExtra(item: TrashItem): Long {
+        if (item.kind != ContactKind.EXTRA) return -1L
+        val db = writableDatabase
+        var restoredId = -1L
+        db.beginTransaction()
+        try {
+            val originalId = item.snapshot.extraId
+            val idTaken = originalId > 0L && get(originalId) != null
+            val contact = item.snapshot.toExtraContact(
+                newId = if (originalId > 0L && !idTaken) originalId else 0L
+            )
+            val values = contact.toValues()
+            if (contact.id > 0L) values.put(COL_ID, contact.id)
+            restoredId = db.insertWithOnConflict(
+                TABLE, null, values, SQLiteDatabase.CONFLICT_ABORT
+            )
+            if (restoredId != -1L) {
+                db.delete(TRASH_TABLE, "$COL_ID = ?", arrayOf(item.id.toString()))
+                if (item.snapshot.lifeLimitAt > System.currentTimeMillis()) {
+                    insertLifeLimitInternal(
+                        db,
+                        LifeLimit(
+                            kind = ContactKind.EXTRA,
+                            extraId = restoredId,
+                            name = contact.name,
+                            phone = contact.phone,
+                            storageKey = ContactStorage.EXTRA.key,
+                            storageLabel = "Extra",
+                            dueAt = item.snapshot.lifeLimitAt
+                        )
+                    )
+                }
+                db.setTransactionSuccessful()
+            }
+        } catch (_: Throwable) {
+            restoredId = -1L
+        } finally {
+            db.endTransaction()
+        }
+        return restoredId
+    }
+
+    private fun TrashItem.toTrashValues() = ContentValues().apply {
+        put(COL_KIND, snapshot.kind.name)
+        put(COL_NAME, snapshot.name)
+        put(COL_PHONE, snapshot.phone)
+        put(COL_PAYLOAD, snapshot.toJson())
+        put(COL_DELETED_AT, deletedAt)
+        put(COL_AUTO_DELETE_AT, autoDeleteAt)
+        put(COL_WARNING_MASK, warningMask)
+        put(COL_REASON, reason)
+    }
+
+    private fun Cursor.toTrashItem(): TrashItem? {
+        val snapshot = ContactSnapshot.fromJson(optString(COL_PAYLOAD)) ?: return null
+        return TrashItem(
+            id = getLong(getColumnIndexOrThrow(COL_ID)),
+            snapshot = snapshot,
+            deletedAt = optLong(COL_DELETED_AT),
+            autoDeleteAt = optLong(COL_AUTO_DELETE_AT),
+            warningMask = getInt(getColumnIndexOrThrow(COL_WARNING_MASK)),
+            reason = optString(COL_REASON)
+        )
+    }
+
+    // ---- LifeLimit -------------------------------------------------------
+
+    fun lifeLimits(): List<LifeLimit> {
+        val out = ArrayList<LifeLimit>()
+        readableDatabase.query(
+            LIFE_TABLE, null, null, null, null, null, "$COL_DUE_AT ASC"
+        ).use { c -> while (c.moveToNext()) out.add(c.toLifeLimit()) }
+        return out
+    }
+
+    fun lifeLimit(id: Long): LifeLimit? {
+        readableDatabase.query(
+            LIFE_TABLE, null, "$COL_ID = ?", arrayOf(id.toString()), null, null, null
+        ).use { c -> return if (c.moveToFirst()) c.toLifeLimit() else null }
+    }
+
+    fun lifeLimitForExtra(extraId: Long): LifeLimit? =
+        lifeLimits().firstOrNull { it.kind == ContactKind.EXTRA && it.extraId == extraId }
+
+    fun lifeLimitForRaw(rawContactId: Long): LifeLimit? =
+        lifeLimits().firstOrNull {
+            it.kind == ContactKind.PHONEBOOK && it.rawContactId == rawContactId
+        }
+
+    /** Inserts or replaces the one active LifeLimit for a contact. */
+    fun upsertLifeLimit(limit: LifeLimit): Long {
+        val db = writableDatabase
+        var id = -1L
+        db.beginTransaction()
+        try {
+            when (limit.kind) {
+                ContactKind.EXTRA -> db.delete(
+                    LIFE_TABLE,
+                    "$COL_KIND = ? AND $COL_EXTRA_ID = ?",
+                    arrayOf(limit.kind.name, limit.extraId.toString())
+                )
+                ContactKind.PHONEBOOK -> db.delete(
+                    LIFE_TABLE,
+                    "$COL_KIND = ? AND $COL_RAW_CONTACT_ID = ?",
+                    arrayOf(limit.kind.name, limit.rawContactId.toString())
+                )
+            }
+            id = insertLifeLimitInternal(db, limit)
+            if (id != -1L) db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return id
+    }
+
+    private fun insertLifeLimitInternal(db: SQLiteDatabase, limit: LifeLimit): Long =
+        db.insert(LIFE_TABLE, null, ContentValues().apply {
+            put(COL_KIND, limit.kind.name)
+            put(COL_EXTRA_ID, limit.extraId)
+            put(COL_RAW_CONTACT_ID, limit.rawContactId)
+            put(COL_CONTACT_ID, limit.contactId)
+            put(COL_LOOKUP_KEY, limit.lookupKey)
+            put(COL_NAME, limit.name)
+            put(COL_PHONE, limit.phone)
+            put(COL_ACCOUNT_TYPE, limit.accountType)
+            put(COL_ACCOUNT_NAME, limit.accountName)
+            put(COL_STORAGE_KEY, limit.storageKey)
+            put(COL_STORAGE_LABEL, limit.storageLabel)
+            put(COL_DUE_AT, limit.dueAt)
+            put(COL_CREATED, limit.createdAt)
+        })
+
+    fun updateLifeLimitDue(id: Long, dueAt: Long): Boolean {
+        val values = ContentValues().apply { put(COL_DUE_AT, dueAt) }
+        return writableDatabase.update(
+            LIFE_TABLE, values, "$COL_ID = ?", arrayOf(id.toString())
+        ) > 0
+    }
+
+    fun deleteLifeLimit(id: Long): Boolean =
+        writableDatabase.delete(LIFE_TABLE, "$COL_ID = ?", arrayOf(id.toString())) > 0
+
+    fun deleteLifeLimitForExtra(extraId: Long): Boolean =
+        writableDatabase.delete(
+            LIFE_TABLE,
+            "$COL_KIND = ? AND $COL_EXTRA_ID = ?",
+            arrayOf(ContactKind.EXTRA.name, extraId.toString())
+        ) > 0
+
+    fun deleteLifeLimitForRaw(rawContactId: Long): Boolean =
+        writableDatabase.delete(
+            LIFE_TABLE,
+            "$COL_KIND = ? AND $COL_RAW_CONTACT_ID = ?",
+            arrayOf(ContactKind.PHONEBOOK.name, rawContactId.toString())
+        ) > 0
+
+    private fun Cursor.toLifeLimit(): LifeLimit = LifeLimit(
+        id = getLong(getColumnIndexOrThrow(COL_ID)),
+        kind = runCatching {
+            ContactKind.valueOf(optString(COL_KIND))
+        }.getOrDefault(ContactKind.EXTRA),
+        extraId = optLong(COL_EXTRA_ID),
+        rawContactId = optLong(COL_RAW_CONTACT_ID),
+        contactId = optLong(COL_CONTACT_ID),
+        lookupKey = optString(COL_LOOKUP_KEY),
+        name = optString(COL_NAME),
+        phone = optString(COL_PHONE),
+        accountType = optString(COL_ACCOUNT_TYPE),
+        accountName = optString(COL_ACCOUNT_NAME),
+        storageKey = optString(COL_STORAGE_KEY),
+        storageLabel = optString(COL_STORAGE_LABEL),
+        dueAt = optLong(COL_DUE_AT),
+        createdAt = optLong(COL_CREATED)
+    )
 
     // ---- tags ------------------------------------------------------------
 
@@ -260,8 +601,13 @@ class ContactDb(context: Context) :
             if (key.isEmpty()) continue
             if (seen.containsKey(key)) toDelete.add(c.id) else seen[key] = c.id
         }
-        toDelete.forEach { delete(it) }
-        return toDelete.size
+        val autoDeleteAt = TrashMath.autoDeleteAt(System.currentTimeMillis())
+        var moved = 0
+        for (id in toDelete) {
+            val contact = get(id) ?: continue
+            if (moveExtraToTrash(contact, autoDeleteAt, "Duplicate merge") != -1L) moved++
+        }
+        return moved
     }
 
     private fun ExtraContact.toValues() = ContentValues().apply {
@@ -279,9 +625,11 @@ class ContactDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "extra_contacts.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE = "extra_contacts"
         private const val TAGS_TABLE = "tags"
+        private const val TRASH_TABLE = "trash"
+        private const val LIFE_TABLE = "life_limits"
         private const val COL_ID = "_id"
         private const val COL_NAME = "name"
         private const val COL_PHONE = "phone"
@@ -293,5 +641,20 @@ class ContactDb(context: Context) :
         private const val COL_EXTRA_PHONES = "extra_phones"
         private const val COL_BIRTHDAY = "birthday"
         private const val COL_TAG_NAME = "name"
+        private const val COL_KIND = "kind"
+        private const val COL_PAYLOAD = "payload"
+        private const val COL_DELETED_AT = "deleted_at"
+        private const val COL_AUTO_DELETE_AT = "auto_delete_at"
+        private const val COL_WARNING_MASK = "warning_mask"
+        private const val COL_REASON = "reason"
+        private const val COL_EXTRA_ID = "extra_id"
+        private const val COL_RAW_CONTACT_ID = "raw_contact_id"
+        private const val COL_CONTACT_ID = "contact_id"
+        private const val COL_LOOKUP_KEY = "lookup_key"
+        private const val COL_ACCOUNT_TYPE = "account_type"
+        private const val COL_ACCOUNT_NAME = "account_name"
+        private const val COL_STORAGE_KEY = "storage_key"
+        private const val COL_STORAGE_LABEL = "storage_label"
+        private const val COL_DUE_AT = "due_at"
     }
 }

@@ -1,6 +1,10 @@
 package com.spdev22.extracontacts.data
 
-/** A read-only contact pulled from the device's own contact store. */
+/**
+ * One raw Phonebook contact. A person may have several raw contacts (Phone,
+ * SIM, Gmail, WhatsApp...); keeping them separate is essential so copy/move,
+ * delete and merge only touch the chosen storage, never the whole aggregate.
+ */
 data class DeviceContact(
     val contactId: Long,
     val rawContactId: Long,
@@ -10,38 +14,27 @@ data class DeviceContact(
     val typeLabel: String,
     val accountType: String,
     val accountName: String,
-    /** First email address on the device record, "" when none. */
-    val email: String = ""
+    /** First email address on the raw record, "" when none. */
+    val email: String = "",
+    val extraPhones: List<String> = emptyList(),
+    val emails: List<String> = emptyList(),
+    val notes: String = "",
+    val birthday: String = "",
+    val organization: String = "",
+    val website: String = "",
+    /** Active LifeLimit due time, populated by the ViewModel. 0 = none. */
+    val lifeLimitAt: Long = 0L
 ) {
-    /** Where this contact physically lives — drives the storage filter. */
+    val storage: ContactStorage
+        get() = ContactStorage.fromAccount(accountType, accountName)
+
+    /** Backwards-compatible coarse source classification. */
     val source: ContactSource get() = ContactSource.from(accountType, accountName)
-}
 
-/**
- * The storage a contact belongs to. This is the "where does it live" filter,
- * as opposed to the duplicate / merge filter which works on names and numbers.
- */
-enum class ContactSource(val label: String) {
-    PHONE("Phone Storage"),
-    SIM("SIM"),
-    GMAIL("Gmail / Google"),
-    WHATSAPP("WhatsApp"),
-    TELEGRAM("Telegram"),
-    OTHER("Other");
+    val allPhones: List<String>
+        get() = (listOf(phone) + extraPhones)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
-    companion object {
-        fun from(accountType: String?, accountName: String?): ContactSource {
-            val t = accountType?.lowercase().orEmpty()
-            val n = accountName?.lowercase().orEmpty()
-            return when {
-                t.contains("sim") || n.contains("sim") -> SIM
-                t.contains("whatsapp") || n.contains("whatsapp") -> WHATSAPP
-                t.contains("telegram") || t.contains("challegram") -> TELEGRAM
-                t.contains("google") || n.contains("gmail") || n.contains("google") -> GMAIL
-                t.contains("local") || t.contains("phone") || n.contains("phone") -> PHONE
-                t.isEmpty() -> PHONE
-                else -> OTHER
-            }
-        }
-    }
+    val allEmails: List<String>
+        get() = emails.ifEmpty { listOf(email).filter { it.isNotBlank() } }
 }
