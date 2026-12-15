@@ -267,11 +267,6 @@ class ContactDb(context: Context) :
     private fun ExtraContact.toValues() = ContentValues().apply {
         put(COL_NAME, name)
         put(COL_PHONE, phone)
-        // The old single-value "category" column is retired but still NOT NULL
-        // in existing databases, so keep writing an empty placeholder. It
-        // cannot be dropped: DROP COLUMN needs SQLite 3.35+ (Android 12+),
-        // while minSdk is 26.
-        put(COL_CATEGORY, "")
         put(COL_TAGS, Tags.join(tags))
         put(COL_NOTES, notes)
         put(COL_PINNED, if (pinned) 1 else 0)
