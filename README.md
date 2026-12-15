@@ -8,7 +8,7 @@ sync, never leave the device, and never show up in WhatsApp or any other app.
 
 > Private, offline — kept out of your phonebook.
 
-Package: `com.spdev22.extracontacts` · Version 0.1.0 (1) · minSdk 26 (Android 8) · targetSdk 35
+Package: `com.spdev22.extracontacts` · Version 0.1.1 (2) · minSdk 26 (Android 8) · targetSdk 35
 
 
 ## Features
@@ -110,10 +110,12 @@ Every push to `main` builds a **signed release** APK plus a debug APK:
 2. Pick the latest **Build APK** run
 3. Download the **extra-contacts-release-apk** artifact
 
-If the repository's Actions secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`,
-`KEY_ALIAS`, `KEY_PASSWORD`) are set, the release APK is signed with that fixed
-keystore. Without them the release APK is unsigned and the debug APK is the
-installable test build.
+The release APK is optimised (R8) and non-debuggable. If the repository's
+Actions secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
+`KEY_PASSWORD`) are set, it is signed with that fixed keystore; until then it
+is signed with the debug key so it stays installable for testing. Install the
+release APK (`app-release.apk`) — the debug build starts very slowly on
+low-end phones.
 
 Pushing a tag such as `v0.1.0` also attaches both APKs to a GitHub Release.
 
