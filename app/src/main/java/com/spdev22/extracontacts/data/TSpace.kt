@@ -12,23 +12,168 @@ import com.spdev22.extracontacts.util.PhoneUtils
  * numbers, email, notes, birthday, organization, website and any LifeLimit
  * time survive staging, export and a later Copy/Move out.
  */
+/** What has happened to a staged copy's original contact, if it has one. */
+enum class TSpaceOriginalState {
+    /** Original untouched (or no original known). */
+    NONE,
+
+    /** Original was deleted from T-Space (it went to Trash, recoverable). */
+    DELETED,
+
+    /** Original was overwritten in place by the staged copy. */
+    REPLACED
+}
+
 data class TSpaceItem(
     val id: Long = 0L,
     val snapshot: ContactSnapshot,
-    val stagedAt: Long = System.currentTimeMillis()
+    val stagedAt: Long = System.currentTimeMillis(),
+    /** Which named T-Space this staged copy belongs to. */
+    val spaceId: Long = TSpaceLogic.DEFAULT_SPACE_ID,
+    /**
+     * When this staged copy was last secured outside T-Space (exported to a
+     * backup file or copied out to a storage); 0 = never. "Delete original"
+     * is enabled only once this is set, so the data exists somewhere else
+     * before the original is removed. Editing the staged copy resets it:
+     * the edited data has not been saved out yet.
+     */
+    val securedAt: Long = 0L,
+    /** Delete/Replace-original outcome for this staged copy. */
+    val originalState: TSpaceOriginalState = TSpaceOriginalState.NONE
 ) {
     val kind: ContactKind get() = snapshot.kind
 
     /** Where this staged copy came from, e.g. "Extra", "Phone", "Import". */
     val sourceLabel: String get() = snapshot.storageLabel
+
+    /** True once the staged data has been exported or copied out. */
+    val isSecured: Boolean get() = securedAt > 0L
 }
 
-/** Pure T-Space logic: exact-duplicate staging, duplicate groups, merge. */
+/** One named T-Space (e.g. "Main", "Old files", "To check"). */
+data class TSpaceSpace(
+    val id: Long = 0L,
+    val name: String,
+    val itemCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** Pure T-Space logic: spaces, exact-duplicate staging, duplicate groups, merge, edit. */
 object TSpaceLogic {
 
     /** Storage key/label used for contacts imported from a file into T-Space. */
     const val IMPORT_STORAGE_KEY: String = "import"
     const val IMPORT_STORAGE_LABEL: String = "Import"
+
+    /** Row id of the default space created by the DB v5 migration. */
+    const val DEFAULT_SPACE_ID: Long = 1L
+    const val DEFAULT_SPACE_NAME: String = "Main"
+    const val MAX_SPACE_NAME_LENGTH: Int = 40
+
+    /** Cleaned space name: trimmed, single-spaced, length-capped. */
+    fun cleanSpaceName(name: String): String =
+        name.trim().replace(Regex("\\s+"), " ").take(MAX_SPACE_NAME_LENGTH).trim()
+
+    /**
+     * Error for a proposed space name, or null when it is usable. Names are
+     * case-insensitively unique; [excludeSpaceId] is the space being renamed
+     * (keeping its own name, even with different casing, is allowed).
+     */
+    fun spaceNameError(
+        name: String,
+        existing: List<TSpaceSpace>,
+        excludeSpaceId: Long = 0L
+    ): String? {
+        val clean = cleanSpaceName(name)
+        if (clean.isEmpty()) return "Enter a space name"
+        val clash = existing.firstOrNull {
+            it.id != excludeSpaceId && it.name.equals(clean, ignoreCase = true)
+        }
+        return if (clash != null) "\"${clash.name}\" already exists" else null
+    }
+
+    /**
+     * Builds the edited snapshot for a staged copy. Only the staged copy
+     * changes: kind, source storage and original row ids are preserved for
+     * provenance, but nothing here writes back to the original contact.
+     * Phones/emails/categories are cleaned and de-duplicated; blank entries
+     * are dropped. Name falls back to the first phone when left blank.
+     */
+    fun editedSnapshot(
+        original: ContactSnapshot,
+        name: String,
+        phones: List<String>,
+        emails: List<String>,
+        tags: List<String>,
+        notes: String,
+        birthday: String,
+        organization: String,
+        website: String,
+        pinned: Boolean,
+        lifeLimitAt: Long
+    ): ContactSnapshot {
+        val cleanPhones = phones
+            .map { PhoneUtils.normalize(it) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { PhoneUtils.matchKey(it) }
+        val cleanEmails = emails
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        return original.copy(
+            name = name.trim().ifBlank { cleanPhones.firstOrNull().orEmpty() },
+            phones = cleanPhones,
+            emails = cleanEmails,
+            tags = Tags.sharedList(tags),
+            notes = notes.trim(),
+            birthday = birthday.trim(),
+            pinned = pinned,
+            organization = organization.trim(),
+            website = website.trim(),
+            lifeLimitAt = lifeLimitAt.coerceAtLeast(0L)
+        )
+    }
+
+    /**
+     * Another staged item in the same space whose content is now an exact
+     * duplicate of [snapshot] (e.g. after an edit), or null. Callers warn
+     * and keep both; nothing is silently deleted.
+     */
+    fun exactDuplicateOf(
+        snapshot: ContactSnapshot,
+        others: List<TSpaceItem>,
+        excludeItemId: Long = 0L
+    ): TSpaceItem? {
+        val print = fingerprint(snapshot)
+        return others.firstOrNull {
+            it.id != excludeItemId && fingerprint(it.snapshot) == print
+        }
+    }
+
+    /**
+     * Splits staged [items] being copied/moved into another space into those
+     * that can go and a count skipped because an exact duplicate is already
+     * in the destination space (or repeated within the selection). The same
+     * contact may still live in different spaces; dedupe is per-space.
+     */
+    fun partitionTransfer(
+        destinationFingerprints: Set<String>,
+        items: List<TSpaceItem>
+    ): Pair<List<TSpaceItem>, Int> {
+        val seen = destinationFingerprints.toMutableSet()
+        val movable = ArrayList<TSpaceItem>()
+        var skipped = 0
+        for (item in items) {
+            val print = fingerprint(item.snapshot)
+            if (print in seen) {
+                skipped++
+            } else {
+                seen.add(print)
+                movable.add(item)
+            }
+        }
+        return movable to skipped
+    }
 
     /**
      * Identity of the *content* of a snapshot, ignoring row ids, staging
@@ -210,6 +355,50 @@ object TSpaceLogic {
             },
             lifeLimitAt = lifeLimits.minOrNull() ?: 0L
         )
+    }
+
+    /**
+     * True when the staged copy knows its original contact (Extra row id or
+     * Phonebook rawContactId from staging provenance). Imported and merged
+     * copies have no original.
+     */
+    fun hasOriginal(item: TSpaceItem): Boolean = when (item.snapshot.kind) {
+        ContactKind.EXTRA -> item.snapshot.extraId > 0L
+        ContactKind.PHONEBOOK -> item.snapshot.rawContactId > 0L
+    }
+
+    /**
+     * "Delete original" gating: allowed only for a known original that has
+     * not already been deleted, and only after the staged data has been
+     * secured outside T-Space (exported to a file or copied out), so the
+     * contact exists somewhere else first.
+     */
+    fun canDeleteOriginal(item: TSpaceItem): Boolean =
+        hasOriginal(item) && item.isSecured &&
+            item.originalState != TSpaceOriginalState.DELETED
+
+    /** Short reason "Delete original" is disabled, or null when it is not. */
+    fun deleteOriginalBlockReason(item: TSpaceItem): String? = when {
+        !hasOriginal(item) -> "No original"
+        item.originalState == TSpaceOriginalState.DELETED -> "Original deleted"
+        !item.isSecured -> "Save or copy out first"
+        else -> null
+    }
+
+    /**
+     * "Replace original" gating: a known original that still exists. The
+     * current original is snapshotted to Trash first, so no secured export
+     * is required before overwriting it with the staged copy.
+     */
+    fun canReplaceOriginal(item: TSpaceItem): Boolean =
+        hasOriginal(item) &&
+            item.originalState != TSpaceOriginalState.DELETED
+
+    /** Short reason "Replace original" is disabled, or null when it is not. */
+    fun replaceOriginalBlockReason(item: TSpaceItem): String? = when {
+        !hasOriginal(item) -> "No original"
+        item.originalState == TSpaceOriginalState.DELETED -> "Original deleted"
+        else -> null
     }
 
     /** True when [snapshot] matches a T-Space search query. */

@@ -52,6 +52,11 @@ class Prefs(context: Context) {
             ?: ContactStorage.EXTRA.key
         set(value) = sp.edit().putString("default_storage_key", value).apply()
 
+    /** Currently selected named T-Space id. 0 = default/first space. */
+    var selectedTSpaceId: Long
+        get() = sp.getLong("selected_t_space_id", 0L)
+        set(value) = sp.edit().putLong("selected_t_space_id", value).apply()
+
     /** Birthday reminder on launch (offline, in-app only). Default on. */
     var birthdayReminderEnabled: Boolean
         get() = sp.getBoolean("birthday_reminder", true)
