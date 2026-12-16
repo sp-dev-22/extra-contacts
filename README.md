@@ -6,7 +6,7 @@ A private, offline contact manager for Android, built with Kotlin and Jetpack Co
 separate on-device database. It can also manage real Phonebook storages (Phone,
 SIM, Gmail and other accounts exposed by Android) without an INTERNET permission.
 
-Package: `com.spdev22.extracontacts` · Version 0.2.0 (4) · minSdk 26 · targetSdk 35
+Package: `com.spdev22.extracontacts` · Version 0.2.1 (5) · minSdk 26 · targetSdk 35
 
 ## Three bottom tabs
 
@@ -19,9 +19,13 @@ Package: `com.spdev22.extracontacts` · Version 0.2.0 (4) · minSdk 26 · target
 ## Extra Contacts
 
 - Add/edit/pin/search/call/WhatsApp/message/share; email, birthday, notes,
-  extra numbers and tags
-- Compact fixed-size filters: All / Dup No. / Dup Name / Pinned, All Tags,
-  Search, Name / Recent
+  extra numbers and shared categories
+- Category Picker in add/edit: **Already have** searchable multi-select or
+  **Create new** duplicate-safe create-and-select
+- Birthday smart input: type `0512` and `/` appears automatically (`05/12`);
+  `-`, `.` and an optional year are accepted when typed/pasted
+- Compact fixed-size filters: All / Dup No. / Dup Name / Pinned,
+  All Categories, Search, Name / Recent
 - Duplicate merge preserves useful fields; removed copies go to Trash
 - Batch Copy to…, Move to…, Delete to Trash
 - Separate **Extra import/export** only (vCard/CSV/JSON)
@@ -33,7 +37,12 @@ Package: `com.spdev22.extracontacts` · Version 0.2.0 (4) · minSdk 26 · target
   invented.
 - Each row is one raw contact. Copy/Move/Delete/Merge touch only that storage
   copy, never the whole aggregated person.
-- Add dialog storage selector defaults to Labs default save storage.
+- Add dialog storage selector defaults to Labs default save storage, with the
+  same shared Category Picker and optional smart Birthday input as Extra.
+- Existing Phonebook copies can be assigned categories from their action
+  sheet. Categories are app-local by raw contact (not Android system groups),
+  visible/searchable/filterable, and carry through Copy/Move/Merge/Trash/
+  Restore and Phonebook import/export.
 - Separate **Phonebook import/export**: export All or one storage/account;
   import to a chosen writable storage with skip-duplicates.
 - WhatsApp/Telegram are source-only and cannot be destinations.
@@ -86,10 +95,12 @@ Theme, birthday reminders, notification/exact-alarm status, backup guidance.
 
 - No INTERNET, Firebase or analytics
 - Contacts/call only for Phonebook; notification/alarm/boot only for reminders
-- DB v1 → v2 is additive (Trash + LifeLimit tables); Extra data is not dropped
+- DB v1 → v2 → v3 is additive (Trash + LifeLimit, then Phonebook categories);
+  Extra data is not dropped
 - SIM/Gmail write behaviour depends on OEM/provider and may reject or transform
   fields
-- Clearing data/uninstall removes Extra/Trash/LifeLimit; export backup first
+- Clearing data/uninstall removes Extra/Trash/LifeLimit/Phonebook categories;
+  export backup first
 
 ## Building
 
