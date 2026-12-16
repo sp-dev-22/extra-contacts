@@ -256,6 +256,7 @@ fun DeviceContactsTab(
             onSms = { IntentHelper.sms(context, contact.phone) },
             defaultLabel = state.effectiveDefaultStorage().label,
             onSaveDefault = { actionsFor = null; onSaveDefault(contact) },
+            onSaveTSpace = { actionsFor = null; vm.saveDeviceToTSpace(listOf(contact)) },
             onCopyTo = { actionsFor = null; onCopyTo(contact) },
             onMoveTo = { actionsFor = null; onMoveTo(contact) },
             onLifeLimit = { actionsFor = null; onLifeLimit(contact) },

@@ -177,7 +177,7 @@ private fun AppScaffold(
     val count = when (state.tab) {
         0 -> state.extra.size
         1 -> state.device.size
-        else -> state.trash.size + state.lifeLimits.size
+        else -> state.tSpace.size + state.trash.size + state.lifeLimits.size
     }
 
     fun openAdd() {
@@ -264,6 +264,14 @@ private fun AppScaffold(
                                 TextButton(onClick = { vm.clearSelection() }) {
                                     Text("Clear", color = p.textDim)
                                 }
+                            }
+                            OutlinedButton(
+                                onClick = { vm.saveSelectedToTSpace() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(AppIcons.Labs, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Save to T-Space (originals stay)", color = p.accent)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(

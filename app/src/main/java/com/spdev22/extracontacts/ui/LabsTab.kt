@@ -50,6 +50,7 @@ import com.spdev22.extracontacts.ui.theme.LocalPalette
 import com.spdev22.extracontacts.util.ReminderScheduler
 
 enum class LabsSection(val key: String, val label: String) {
+    TSPACE("tspace", "T-Space"),
     TRASH("trash", "Trash"),
     LIFE_LIMIT("lifelimit", "LifeLimit"),
     STORAGE("storage", "Storage"),
@@ -78,6 +79,7 @@ fun LabsTab(
         ) {
             LabsSection.entries.forEach { section ->
                 val count = when (section) {
+                    LabsSection.TSPACE -> state.tSpace.size
                     LabsSection.TRASH -> state.trash.size
                     LabsSection.LIFE_LIMIT -> state.lifeLimits.size
                     LabsSection.STORAGE -> state.storages.size
@@ -86,6 +88,7 @@ fun LabsTab(
                 Pill(
                     if (count > 0) "${section.label} $count" else section.label,
                     leading = when (section) {
+                        LabsSection.TSPACE -> AppIcons.Labs
                         LabsSection.TRASH -> AppIcons.Delete
                         LabsSection.LIFE_LIMIT -> AppIcons.Clock
                         LabsSection.STORAGE -> AppIcons.Storage
@@ -98,6 +101,10 @@ fun LabsTab(
         }
 
         when (LabsSection.entries.firstOrNull { it.key == state.labsSection } ?: LabsSection.TRASH) {
+            LabsSection.TSPACE -> {
+                TSpaceSection(vm, state)
+            }
+
             LabsSection.TRASH -> {
                 val items = state.trash.filter {
                     trashFilter == null || it.snapshot.kind == trashFilter
@@ -306,7 +313,8 @@ fun LabsTab(
                             Text("Backup", color = p.onSurface, fontWeight = FontWeight.Bold)
                             Text(
                                 "Use Extra import/export for Extra and Phonebook " +
-                                    "import/export for Phonebook. They are separate on purpose.",
+                                    "import/export for Phonebook. They are separate on purpose. " +
+                                    "T-Space can also export its staged contacts as a backup file.",
                                 color = p.textDim,
                                 fontSize = 12.sp
                             )
@@ -352,7 +360,7 @@ fun LabsTab(
 }
 
 @Composable
-private fun LabsCard(content: @Composable () -> Unit) {
+fun LabsCard(content: @Composable () -> Unit) {
     val p = LocalPalette.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))

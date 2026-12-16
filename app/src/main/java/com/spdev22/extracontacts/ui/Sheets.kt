@@ -93,6 +93,7 @@ fun ExtraActionsSheet(
     onSms: () -> Unit,
     onShare: () -> Unit,
     onSaveDefault: () -> Unit,
+    onSaveTSpace: () -> Unit,
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onLifeLimit: () -> Unit,
@@ -111,6 +112,10 @@ fun ExtraActionsSheet(
             SheetAction(AppIcons.Sms, "Message") { onSms(); onDismiss() }
             SheetAction(AppIcons.Share, "Share") { onShare(); onDismiss() }
             SheetAction(AppIcons.Bookmark, "Save to $defaultLabel") { onSaveDefault(); onDismiss() }
+            SheetAction(
+                AppIcons.Labs, "Save to T-Space",
+                subtitle = "Staging copy · original stays"
+            ) { onSaveTSpace(); onDismiss() }
             SheetAction(AppIcons.Copy, "Copy to…") { onCopyTo() }
             SheetAction(AppIcons.Move, "Move to…") { onMoveTo() }
             SheetAction(AppIcons.Clock, "LifeLimit", tint = p.red) { onLifeLimit() }
@@ -131,6 +136,7 @@ fun DeviceActionsSheet(
     onWhatsapp: () -> Unit,
     onSms: () -> Unit,
     onSaveDefault: () -> Unit,
+    onSaveTSpace: () -> Unit,
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onLifeLimit: () -> Unit,
@@ -157,6 +163,10 @@ fun DeviceActionsSheet(
             SheetAction(AppIcons.Whatsapp, "WhatsApp") { onWhatsapp(); onDismiss() }
             SheetAction(AppIcons.Sms, "Message") { onSms(); onDismiss() }
             SheetAction(AppIcons.Bookmark, "Save to $defaultLabel") { onSaveDefault(); onDismiss() }
+            SheetAction(
+                AppIcons.Labs, "Save to T-Space",
+                subtitle = "Staging copy · original stays"
+            ) { onSaveTSpace(); onDismiss() }
             SheetAction(AppIcons.Copy, "Copy to…") { onCopyTo() }
             SheetAction(AppIcons.Move, "Move to…") { onMoveTo() }
             SheetAction(AppIcons.Clock, "LifeLimit", tint = p.red) { onLifeLimit() }

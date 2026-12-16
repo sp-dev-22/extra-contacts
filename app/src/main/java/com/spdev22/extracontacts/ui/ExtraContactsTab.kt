@@ -199,6 +199,7 @@ fun ExtraContactsTab(
             onShare = { IntentHelper.share(context, "${contact.name}\n${contact.phone}") },
             defaultLabel = state.effectiveDefaultStorage().label,
             onSaveDefault = { actionsFor = null; onSaveDefault(contact) },
+            onSaveTSpace = { actionsFor = null; vm.saveExtraToTSpace(listOf(contact)) },
             onCopyTo = { actionsFor = null; onCopyTo(contact) },
             onMoveTo = { actionsFor = null; onMoveTo(contact) },
             onLifeLimit = { actionsFor = null; onLifeLimit(contact) },

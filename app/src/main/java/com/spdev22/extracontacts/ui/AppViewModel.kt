@@ -21,6 +21,8 @@ import com.spdev22.extracontacts.data.ExtraContact
 import com.spdev22.extracontacts.data.LifeLimit
 import com.spdev22.extracontacts.data.Prefs
 import com.spdev22.extracontacts.data.StorageKind
+import com.spdev22.extracontacts.data.TSpaceItem
+import com.spdev22.extracontacts.data.TSpaceLogic
 import com.spdev22.extracontacts.data.Tags
 import com.spdev22.extracontacts.data.ThemeMode
 import com.spdev22.extracontacts.data.TrashItem
@@ -98,6 +100,9 @@ data class UiState(
     val defaultStorageKey: String = ContactStorage.EXTRA.key,
     val trash: List<TrashItem> = emptyList(),
     val lifeLimits: List<LifeLimit> = emptyList(),
+    val tSpace: List<TSpaceItem> = emptyList(),
+    val tSpaceQuery: String = "",
+    val tSpaceSelection: Set<Long> = emptySet(),
     val message: String? = null,
     val pendingUndoTrashIds: List<Long> = emptyList()
 ) {
@@ -218,6 +223,9 @@ fun mergeCount(state: UiState, filter: MergeFilter): Int {
             deviceDuplicateGroups(base, true).sumOf { it.size }
     }
 }
+
+fun tSpaceVisibleList(state: UiState): List<TSpaceItem> =
+    state.tSpace.filter { TSpaceLogic.matchesQuery(it.snapshot, state.tSpaceQuery) }
 
 fun storageCounts(state: UiState): Map<ContactSource, Int> =
     ContactSource.entries.associateWith { source ->
@@ -438,6 +446,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(deviceTagFilter = tag) }
     fun setStorageKeyFilter(key: String?) = _state.update { it.copy(storageKeyFilter = key) }
     fun setMergeFilter(f: MergeFilter) = _state.update { it.copy(mergeFilter = f) }
+    fun setTSpaceQuery(q: String) = _state.update { it.copy(tSpaceQuery = q) }
 
     fun toggleHiddenStorage(storage: ContactStorage) {
         val current = _state.value
@@ -470,7 +479,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshAll() {
         refreshExtra()
         refreshTags()
+        refreshTSpace()
         if (hasContactsPermission()) loadDeviceContacts()
+    }
+
+    fun refreshTSpace() = viewModelScope.launch {
+        val items = withContext(Dispatchers.IO) { db.tSpaceItems() }
+        _state.update { state ->
+            val ids = items.map { it.id }.toSet()
+            state.copy(
+                tSpace = items,
+                tSpaceSelection = state.tSpaceSelection.intersect(ids)
+            )
+        }
     }
 
     fun refreshExtra() = viewModelScope.launch {
@@ -584,6 +605,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 refreshTags()
                 refreshExtra()
+                refreshTSpace()
                 if (hasContactsPermission()) loadDeviceContacts()
                 say("Renamed \"$oldName\" to \"$newName\"")
             } else {
@@ -609,6 +631,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             refreshTags()
             refreshExtra()
+            refreshTSpace()
             if (hasContactsPermission()) loadDeviceContacts()
             say("Removed category \"$name\"")
         }
@@ -653,6 +676,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSelection() = _state.update {
         it.copy(extraSelection = emptySet(), deviceSelection = emptySet())
     }
+
+    fun toggleTSpaceSelection(id: Long) = _state.update {
+        it.copy(
+            tSpaceSelection = if (id in it.tSpaceSelection) {
+                it.tSpaceSelection - id
+            } else {
+                it.tSpaceSelection + id
+            }
+        )
+    }
+
+    fun selectAllVisibleTSpace() {
+        val s = _state.value
+        _state.update {
+            it.copy(tSpaceSelection = tSpaceVisibleList(s).map { item -> item.id }.toSet())
+        }
+    }
+
+    fun clearTSpaceSelection() = _state.update { it.copy(tSpaceSelection = emptySet()) }
 
     // ---- Extra contacts --------------------------------------------------
 
@@ -1235,17 +1277,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun transferSnapshotsInternal(
-        snapshots: List<ContactSnapshot>,
-        destination: ContactStorage,
-        mode: TransferMode
-    ): String {
-        var done = 0
-        var skipped = 0
-        var failed = 0
-        var copiedButSourceKept = 0
+    private data class InsertOutcome(
+        val inserted: Boolean,
+        val skippedDuplicate: Boolean = false,
+        val newExtraId: Long = 0L,
+        val newRawId: Long = 0L
+    )
 
-        val destinationNumberKeys = if (destination.isExtra) {
+    private fun destinationNumberKeys(destination: ContactStorage): MutableSet<String> =
+        if (destination.isExtra) {
             db.all().flatMap { listOf(it.phone) + it.extraPhones }
                 .map { PhoneUtils.matchKey(it) }.toMutableSet()
         } else {
@@ -1256,51 +1296,129 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .toMutableSet()
         }
 
+    /**
+     * Verified insert of one snapshot into a writable destination, shared by
+     * storage Copy/Move and T-Space Copy/Move out. A primary number already
+     * in the destination is skipped, never duplicated. Phonebook categories
+     * are assigned to the verified new raw id.
+     */
+    private fun insertSnapshotToDestination(
+        snapshot: ContactSnapshot,
+        destination: ContactStorage,
+        destinationNumberKeys: MutableSet<String>
+    ): InsertOutcome {
+        val primaryKey = PhoneUtils.matchKey(snapshot.phone)
+        if (primaryKey.isNotBlank() && primaryKey in destinationNumberKeys) {
+            return InsertOutcome(inserted = false, skippedDuplicate = true)
+        }
+        var newExtraId = 0L
+        var newRawId = 0L
+        val inserted = if (destination.isExtra) {
+            val contact = snapshot.toExtraContact().copy(
+                phone = PhoneUtils.normalize(snapshot.phone),
+                extraPhones = snapshot.phones.drop(1)
+                    .map { PhoneUtils.normalize(it) }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+            )
+            newExtraId = db.insert(contact)
+            if (newExtraId != -1L) {
+                contact.tags.forEach { db.addTag(it) }
+                true
+            } else {
+                false
+            }
+        } else {
+            val result = reader.insertSnapshot(snapshot, destination)
+            newRawId = result.rawContactId
+            result.success
+        }
+        if (!inserted) return InsertOutcome(inserted = false)
+        if (!destination.isExtra && newRawId > 0L) {
+            db.setPhonebookCategories(newRawId, snapshot.tags)
+        }
+        if (primaryKey.isNotBlank()) destinationNumberKeys.add(primaryKey)
+        return InsertOutcome(
+            inserted = true,
+            newExtraId = newExtraId,
+            newRawId = newRawId
+        )
+    }
+
+    /** Starts the snapshot's LifeLimit for a newly inserted destination copy. */
+    private fun activateLifeLimitForNew(
+        snapshot: ContactSnapshot,
+        destination: ContactStorage,
+        newExtraId: Long,
+        newRawId: Long
+    ) {
+        if (snapshot.lifeLimitAt <= System.currentTimeMillis()) return
+        if (destination.isExtra && newExtraId > 0L) {
+            db.upsertLifeLimit(
+                LifeLimit(
+                    kind = ContactKind.EXTRA,
+                    extraId = newExtraId,
+                    name = snapshot.name,
+                    phone = snapshot.phone,
+                    storageKey = ContactStorage.EXTRA.key,
+                    storageLabel = "Extra",
+                    dueAt = snapshot.lifeLimitAt
+                )
+            )
+        } else if (!destination.isExtra && newRawId > 0L) {
+            val loaded = reader.loadOne(newRawId)
+            db.upsertLifeLimit(
+                LifeLimit(
+                    kind = ContactKind.PHONEBOOK,
+                    rawContactId = newRawId,
+                    contactId = loaded?.contactId ?: 0L,
+                    lookupKey = loaded?.lookupKey.orEmpty(),
+                    name = snapshot.name,
+                    phone = snapshot.phone,
+                    accountType = destination.accountType,
+                    accountName = destination.accountName,
+                    storageKey = destination.key,
+                    storageLabel = destination.label,
+                    dueAt = snapshot.lifeLimitAt
+                )
+            )
+        }
+    }
+
+    private fun simLosesFields(
+        snapshot: ContactSnapshot,
+        destination: ContactStorage
+    ): Boolean = destination.kind == StorageKind.SIM &&
+        (snapshot.phones.size > 1 || snapshot.emails.isNotEmpty() ||
+            snapshot.tags.isNotEmpty() || snapshot.notes.isNotBlank() ||
+            snapshot.birthday.isNotBlank() || snapshot.organization.isNotBlank() ||
+            snapshot.website.isNotBlank())
+
+    private fun transferSnapshotsInternal(
+        snapshots: List<ContactSnapshot>,
+        destination: ContactStorage,
+        mode: TransferMode
+    ): String {
+        var done = 0
+        var skipped = 0
+        var failed = 0
+        var copiedButSourceKept = 0
+        val numberKeys = destinationNumberKeys(destination)
+
         for (snapshot in snapshots) {
             if (snapshot.storageKey == destination.key) {
                 skipped++
                 continue
             }
-            val primaryKey = PhoneUtils.matchKey(snapshot.phone)
-            if (primaryKey.isNotBlank() && primaryKey in destinationNumberKeys) {
+            val outcome = insertSnapshotToDestination(snapshot, destination, numberKeys)
+            if (outcome.skippedDuplicate) {
                 skipped++
                 continue
             }
-
-            var newExtraId = 0L
-            var newRawId = 0L
-            val inserted = if (destination.isExtra) {
-                val contact = snapshot.toExtraContact().copy(
-                    phone = PhoneUtils.normalize(snapshot.phone),
-                    extraPhones = snapshot.phones.drop(1)
-                        .map { PhoneUtils.normalize(it) }
-                        .filter { it.isNotEmpty() }
-                        .distinct()
-                )
-                newExtraId = db.insert(contact)
-                if (newExtraId != -1L) {
-                    contact.tags.forEach { db.addTag(it) }
-                    true
-                } else {
-                    false
-                }
-            } else {
-                val result = reader.insertSnapshot(snapshot, destination)
-                newRawId = result.rawContactId
-                result.success
-            }
-
-            if (!inserted) {
+            if (!outcome.inserted) {
                 failed++
                 continue
             }
-            if (!destination.isExtra && newRawId > 0L) {
-                // Categories are app-local for Phonebook, so assign them to
-                // the verified new raw id on both Copy and Move.
-                db.setPhonebookCategories(newRawId, snapshot.tags)
-            }
-            if (primaryKey.isNotBlank()) destinationNumberKeys.add(primaryKey)
-
             if (mode == TransferMode.COPY) {
                 done++
                 continue
@@ -1309,12 +1427,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // If SIM cannot carry extra fields, keep a Trash snapshot of the
             // source so a move does not silently lose numbers/email/notes.
             var backupTrashId = -1L
-            val losesFields = destination.kind == StorageKind.SIM &&
-                (snapshot.phones.size > 1 || snapshot.emails.isNotEmpty() ||
-                    snapshot.tags.isNotEmpty() || snapshot.notes.isNotBlank() ||
-                    snapshot.birthday.isNotBlank() || snapshot.organization.isNotBlank() ||
-                    snapshot.website.isNotBlank())
-            if (losesFields) {
+            if (simLosesFields(snapshot, destination)) {
                 backupTrashId = db.insertTrash(
                     TrashItem(
                         snapshot = snapshot,
@@ -1351,38 +1464,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             // LifeLimit follows the contact on Move, not on Copy.
-            if (snapshot.lifeLimitAt > System.currentTimeMillis()) {
-                if (destination.isExtra && newExtraId > 0L) {
-                    db.upsertLifeLimit(
-                        LifeLimit(
-                            kind = ContactKind.EXTRA,
-                            extraId = newExtraId,
-                            name = snapshot.name,
-                            phone = snapshot.phone,
-                            storageKey = ContactStorage.EXTRA.key,
-                            storageLabel = "Extra",
-                            dueAt = snapshot.lifeLimitAt
-                        )
-                    )
-                } else if (!destination.isExtra && newRawId > 0L) {
-                    val loaded = reader.loadOne(newRawId)
-                    db.upsertLifeLimit(
-                        LifeLimit(
-                            kind = ContactKind.PHONEBOOK,
-                            rawContactId = newRawId,
-                            contactId = loaded?.contactId ?: 0L,
-                            lookupKey = loaded?.lookupKey.orEmpty(),
-                            name = snapshot.name,
-                            phone = snapshot.phone,
-                            accountType = destination.accountType,
-                            accountName = destination.accountName,
-                            storageKey = destination.key,
-                            storageLabel = destination.label,
-                            dueAt = snapshot.lifeLimitAt
-                        )
-                    )
-                }
-            }
+            activateLifeLimitForNew(
+                snapshot, destination, outcome.newExtraId, outcome.newRawId
+            )
             done++
         }
 
@@ -1395,6 +1479,220 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (failed > 0) parts.add("failed $failed")
         return parts.joinToString(" · ")
+    }
+
+    // ---- T-Space ---------------------------------------------------------
+
+    fun saveExtraToTSpace(contacts: List<ExtraContact>) =
+        stageSnapshots(contacts.map { ContactSnapshot.fromExtra(it) })
+
+    fun saveDeviceToTSpace(contacts: List<DeviceContact>) =
+        stageSnapshots(contacts.map { ContactSnapshot.fromDevice(it) })
+
+    /** Batch staging from the Extra/Phonebook selection bar. */
+    fun saveSelectedToTSpace() {
+        val s = _state.value
+        when (s.tab) {
+            0 -> saveExtraToTSpace(s.extra.filter { it.id in s.extraSelection })
+            1 -> saveDeviceToTSpace(
+                s.device.filter { it.rawContactId in s.deviceSelection }
+            )
+        }
+    }
+
+    /**
+     * Stages copies in T-Space. The original contacts stay exactly where
+     * they are and their LifeLimits are not touched; only an exact content
+     * duplicate already staged is skipped (and reported).
+     */
+    private fun stageSnapshots(snapshots: List<ContactSnapshot>) {
+        if (snapshots.isEmpty()) return
+        viewModelScope.launch {
+            val (added, skipped) = withContext(Dispatchers.IO) {
+                db.insertTSpaceBatch(snapshots, skipExactDuplicates = true)
+            }
+            _state.update {
+                it.copy(extraSelection = emptySet(), deviceSelection = emptySet())
+            }
+            refreshTSpace()
+            refreshTags()
+            val parts = ArrayList<String>()
+            parts.add("Saved $added to T-Space")
+            if (skipped > 0) parts.add("$skipped already there")
+            parts.add("originals unchanged")
+            say(parts.joinToString(" · "))
+        }
+    }
+
+    fun removeTSpaceItems(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { db.deleteTSpaceBatch(ids) }
+            refreshTSpace()
+            say("Removed $removed from T-Space")
+        }
+    }
+
+    fun clearTSpace() {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { db.clearTSpace() }
+            _state.update { it.copy(tSpaceSelection = emptySet()) }
+            refreshTSpace()
+            say("Cleared T-Space ($removed)")
+        }
+    }
+
+    /**
+     * Copy/Move staged items out to a writable storage. Copy keeps the
+     * T-Space item; Move removes it only after the destination insert is
+     * verified. The original contact the copy came from is never touched.
+     * A duplicate primary number already in the destination is skipped and
+     * the staged item is kept. On Move, a future LifeLimit in the snapshot
+     * starts for the new destination copy (Copy does not start one), and a
+     * SIM move that would lose fields keeps a Trash backup first.
+     */
+    fun transferTSpace(
+        items: List<TSpaceItem>,
+        destination: ContactStorage,
+        mode: TransferMode
+    ) {
+        if (items.isEmpty()) return
+        if (!destination.canWrite) {
+            say(destination.readOnlyReason ?: "Destination is read-only")
+            return
+        }
+        if (!destination.isExtra && !requireWritePermission()) return
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                transferTSpaceInternal(items, destination, mode)
+            }
+            _state.update { it.copy(tSpaceSelection = emptySet()) }
+            refreshAll()
+            scheduleReminders()
+            say(report)
+        }
+    }
+
+    private fun transferTSpaceInternal(
+        items: List<TSpaceItem>,
+        destination: ContactStorage,
+        mode: TransferMode
+    ): String {
+        var done = 0
+        var skipped = 0
+        var failed = 0
+        var copiedButKept = 0
+        val numberKeys = destinationNumberKeys(destination)
+
+        for (item in items) {
+            val snapshot = item.snapshot
+            val outcome = insertSnapshotToDestination(snapshot, destination, numberKeys)
+            if (outcome.skippedDuplicate) {
+                skipped++
+                continue
+            }
+            if (!outcome.inserted) {
+                failed++
+                continue
+            }
+            if (mode == TransferMode.COPY) {
+                done++
+                continue
+            }
+
+            var backupTrashId = -1L
+            if (simLosesFields(snapshot, destination)) {
+                backupTrashId = db.insertTrash(
+                    TrashItem(
+                        snapshot = snapshot,
+                        autoDeleteAt = ContactOperations.autoDeleteAt(),
+                        reason = "T-Space move backup"
+                    )
+                )
+                if (backupTrashId == -1L) {
+                    copiedButKept++
+                    continue
+                }
+            }
+            if (db.deleteTSpaceBatch(listOf(item.id)) != 1) {
+                if (backupTrashId != -1L) db.deleteTrash(backupTrashId)
+                copiedButKept++
+                continue
+            }
+            activateLifeLimitForNew(
+                snapshot, destination, outcome.newExtraId, outcome.newRawId
+            )
+            done++
+        }
+
+        val verb = if (mode == TransferMode.COPY) "Copied" else "Moved"
+        val parts = ArrayList<String>()
+        parts.add("$verb $done from T-Space to ${destination.label}")
+        if (skipped > 0) parts.add("skipped $skipped (kept in T-Space)")
+        if (copiedButKept > 0) parts.add("$copiedButKept copied but kept in T-Space")
+        if (failed > 0) parts.add("failed $failed")
+        return parts.joinToString(" · ")
+    }
+
+    /** Merges one duplicate group inside T-Space into its keeper item. */
+    fun mergeTSpaceGroup(group: List<TSpaceItem>) {
+        if (group.size < 2) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val keeper = TSpaceLogic.chooseKeeper(group)
+                db.mergeTSpaceGroup(
+                    keeper.id,
+                    TSpaceLogic.mergedSnapshot(group),
+                    group.map { it.id }
+                )
+            }
+            refreshTSpace()
+            refreshTags()
+            say(
+                if (ok) {
+                    "Merged ${group.size} T-Space copies into 1"
+                } else {
+                    "T-Space merge failed — nothing removed"
+                }
+            )
+        }
+    }
+
+    /** Merges every duplicate group currently in T-Space. */
+    fun mergeAllTSpaceDuplicates(byName: Boolean) {
+        val groups = TSpaceLogic.duplicateGroups(_state.value.tSpace, byName)
+        if (groups.isEmpty()) {
+            say("No duplicates in T-Space")
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                var mergedGroups = 0
+                var removed = 0
+                var failed = 0
+                for (group in groups) {
+                    val keeper = TSpaceLogic.chooseKeeper(group)
+                    val ok = db.mergeTSpaceGroup(
+                        keeper.id,
+                        TSpaceLogic.mergedSnapshot(group),
+                        group.map { it.id }
+                    )
+                    if (ok) {
+                        mergedGroups++
+                        removed += group.size - 1
+                    } else {
+                        failed++
+                    }
+                }
+                Triple(mergedGroups, removed, failed)
+            }
+            refreshTSpace()
+            refreshTags()
+            val message = "Merged ${result.first} T-Space group(s); " +
+                "${result.second} copy/copies removed" +
+                if (result.third > 0) "; ${result.third} group(s) failed" else ""
+            say(message)
+        }
     }
 
     // ---- Advanced merge --------------------------------------------------
@@ -1802,6 +2100,110 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ExportFormat.JSON -> ContactIO.toJson(contacts, categories)
         }
     }
+
+    /**
+     * Imports a parsed vCard/CSV/JSON file straight into T-Space for
+     * staging/merge work. With [skipDuplicates], contacts whose primary
+     * number is already staged (or repeated in the file) and exact content
+     * duplicates are skipped; without it, everything is staged as-is so the
+     * duplicate preview can merge it. LifeLimit times stay in the snapshot;
+     * they start only on a later Move out, not on import.
+     */
+    fun importToTSpace(
+        contacts: List<ExtraContact>,
+        skipDuplicates: Boolean,
+        extraCategories: List<String> = emptyList()
+    ) {
+        if (contacts.isEmpty()) {
+            say("Nothing to import")
+            return
+        }
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                val snapshots = contacts.map { contact ->
+                    ContactSnapshot.fromExtra(contact).copy(
+                        storageKey = TSpaceLogic.IMPORT_STORAGE_KEY,
+                        storageLabel = TSpaceLogic.IMPORT_STORAGE_LABEL,
+                        extraId = 0L
+                    )
+                }
+                var skippedByNumber = 0
+                val toStage = if (skipDuplicates) {
+                    val stagedKeys = db.tSpaceItems()
+                        .flatMap { it.snapshot.phones }
+                        .map { PhoneUtils.matchKey(it) }
+                        .filter { it.isNotBlank() }
+                        .toMutableSet()
+                    snapshots.filter { snapshot ->
+                        val key = PhoneUtils.matchKey(snapshot.phone)
+                        if (key.isNotBlank() && key in stagedKeys) {
+                            skippedByNumber++
+                            false
+                        } else {
+                            if (key.isNotBlank()) stagedKeys.add(key)
+                            true
+                        }
+                    }
+                } else {
+                    snapshots
+                }
+                val (added, skippedExact) = db.insertTSpaceBatch(
+                    toStage,
+                    skipExactDuplicates = skipDuplicates
+                )
+                extraCategories.forEach { db.addTag(it) }
+                added to (skippedByNumber + skippedExact)
+            }
+            refreshTSpace()
+            refreshTags()
+            say(
+                "Imported ${report.first} to T-Space" +
+                    if (report.second > 0) " · skipped ${report.second}" else ""
+            )
+        }
+    }
+
+    /** Exports staged items (selected only, or all) as a backup file text. */
+    fun exportTSpaceText(format: ExportFormat, selectedOnly: Boolean): String {
+        val items = if (selectedOnly) {
+            _state.value.tSpace.filter { it.id in _state.value.tSpaceSelection }
+        } else {
+            _state.value.tSpace
+        }
+        val contacts = items.map { item ->
+            val snapshot = item.snapshot
+            val notes = listOf(
+                snapshot.notes,
+                if (snapshot.organization.isNotBlank()) {
+                    "Organization: " + snapshot.organization
+                } else {
+                    ""
+                },
+                if (snapshot.website.isNotBlank()) {
+                    "Website: " + snapshot.website
+                } else {
+                    ""
+                }
+            ).filter { it.isNotBlank() }.joinToString("\n")
+            snapshot.toExtraContact(newId = item.id).copy(
+                notes = notes,
+                email = snapshot.email
+            )
+        }
+        val categories = Tags.sharedList(contacts.flatMap { it.tags })
+        return when (format) {
+            ExportFormat.VCF -> ContactIO.toVCard(contacts)
+            ExportFormat.CSV -> ContactIO.toCsv(contacts)
+            ExportFormat.JSON -> ContactIO.toJson(contacts, categories)
+        }
+    }
+
+    fun tSpaceExportCount(selectedOnly: Boolean): Int =
+        if (selectedOnly) {
+            _state.value.tSpace.count { it.id in _state.value.tSpaceSelection }
+        } else {
+            _state.value.tSpace.size
+        }
 
     fun phonebookExportCount(storageKey: String?): Int =
         _state.value.device.count { storageKey == null || it.storage.key == storageKey }
