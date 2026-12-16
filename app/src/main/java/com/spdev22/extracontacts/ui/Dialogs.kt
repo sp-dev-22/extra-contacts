@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -31,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,7 +42,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spdev22.extracontacts.data.Birthday
@@ -49,6 +52,7 @@ import com.spdev22.extracontacts.data.ContactStorage
 import com.spdev22.extracontacts.data.ExtraContact
 import com.spdev22.extracontacts.data.LifeLimitMath
 import com.spdev22.extracontacts.data.LifeLimitUnit
+import com.spdev22.extracontacts.data.Tags
 import com.spdev22.extracontacts.ui.theme.LocalPalette
 
 @Composable
@@ -57,6 +61,8 @@ private fun DialogField(
     value: String,
     singleLine: Boolean = true,
     keyboard: KeyboardType = KeyboardType.Text,
+    helper: String? = null,
+    error: String? = null,
     onValueChange: (String) -> Unit
 ) {
     val p = LocalPalette.current
@@ -68,7 +74,10 @@ private fun DialogField(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(p.surface)
-                .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(10.dp))
+                .border(
+                    BorderStroke(1.dp, if (error != null) p.red else p.outline),
+                    RoundedCornerShape(10.dp)
+                )
                 .padding(horizontal = 12.dp, vertical = 11.dp)
         ) {
             BasicTextField(
@@ -81,34 +90,367 @@ private fun DialogField(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        if (error != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(error, color = p.red, fontSize = 12.sp)
+        } else if (!helper.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(helper, color = p.textDim, fontSize = 12.sp)
+        }
     }
 }
 
-/** Horizontally scrolling row of toggleable tag chips. */
+/**
+ * Birthday field with automatic slash. The numeric keyboard only needs
+ * digits (`0512` becomes `05/12`); pasted `-` / `.` / optional year also work.
+ * Cursor position is mapped by digit count so editing does not jump.
+ */
 @Composable
-private fun TagChips(
-    all: List<String>,
-    selected: List<String>,
-    onToggle: (String) -> Unit
+private fun BirthdayField(
+    value: TextFieldValue,
+    error: String?,
+    onValueChange: (TextFieldValue) -> Unit
 ) {
     val p = LocalPalette.current
-    if (all.isEmpty()) {
-        Text("No tags yet — add one below.", color = p.textDim, fontSize = 12.sp)
-        return
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        all.forEach { tag ->
-            Pill(
-                text = tag,
-                selected = tag in selected,
-                leading = AppIcons.Tag,
-                onClick = { onToggle(tag) }
+    Column(Modifier.fillMaxWidth()) {
+        Text("Birthday DD/MM", color = p.textDim, fontSize = 12.sp)
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(p.surface)
+                .border(
+                    BorderStroke(1.dp, if (error != null) p.red else p.outline),
+                    RoundedCornerShape(10.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 11.dp)
+        ) {
+            if (value.text.isEmpty()) {
+                Text("0512", color = p.textDim, fontSize = 15.sp)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = { next ->
+                    val cursor = if (next.selection.start == next.selection.end) {
+                        next.selection.start
+                    } else {
+                        next.selection.end
+                    }
+                    val (formatted, mappedCursor) =
+                        Birthday.formatTypedInput(next.text, cursor)
+                    onValueChange(
+                        TextFieldValue(
+                            text = formatted,
+                            selection = TextRange(mappedCursor)
+                        )
+                    )
+                },
+                singleLine = true,
+                textStyle = LocalTextStyle.current.copy(color = p.onSurface, fontSize = 15.sp),
+                cursorBrush = SolidColor(p.accent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        if (error != null) {
+            Text(error, color = p.red, fontSize = 12.sp)
+        } else {
+            Text(
+                "Type 0512 — slash is automatic. Year is optional.",
+                color = p.textDim,
+                fontSize = 12.sp
             )
         }
     }
+}
+
+/**
+ * Shared Category Picker used by Extra and Phonebook add/edit flows.
+ *
+ * Two clear paths: **Already have** (searchable multi-select) and
+ * **Create new** (duplicate-safe; an existing spelling is selected instead of
+ * creating a twin). Selection is controlled by the caller.
+ */
+@Composable
+fun CategoryPicker(
+    allCategories: List<String>,
+    selected: List<String>,
+    onSelectedChange: (List<String>) -> Unit,
+    onCreateCategory: (String) -> Unit
+) {
+    val p = LocalPalette.current
+    var locallyCreated by remember { mutableStateOf<List<String>>(emptyList()) }
+    val available = Tags.sharedList(allCategories, selected, locallyCreated)
+        .sortedWith(String.CASE_INSENSITIVE_ORDER)
+    var modeOverride by remember { mutableStateOf<String?>(null) }
+    val mode = modeOverride ?: if (available.isEmpty()) "create" else "existing"
+    var search by remember { mutableStateOf("") }
+    var newCategory by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var messageIsError by remember { mutableStateOf(false) }
+
+    fun toggle(category: String) {
+        message = null
+        onSelectedChange(
+            if (selected.any { Tags.same(it, category) }) {
+                Tags.deselect(selected, category)
+            } else {
+                Tags.select(selected, category, available)
+            }
+        )
+    }
+
+    fun create() {
+        val clean = Tags.clean(newCategory)
+        if (clean.isEmpty()) {
+            message = "Enter a category name"
+            messageIsError = true
+            return
+        }
+        val existing = available.firstOrNull { Tags.same(it, clean) }
+        val canonical = existing ?: clean
+        if (existing == null) {
+            onCreateCategory(canonical)
+            locallyCreated = Tags.sharedList(locallyCreated, listOf(canonical))
+            message = "Created and selected \"$canonical\""
+        } else {
+            message = "\"$canonical\" already exists — selected it"
+        }
+        messageIsError = false
+        onSelectedChange(Tags.select(selected, canonical, available + canonical))
+        newCategory = ""
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Text("Categories", color = p.textDim, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Pill(
+                "Already have",
+                selected = mode == "existing",
+                leading = AppIcons.Tag,
+                modifier = Modifier.weight(1f),
+                onClick = { modeOverride = "existing"; message = null }
+            )
+            Pill(
+                "Create new",
+                selected = mode == "create",
+                leading = AppIcons.Add,
+                modifier = Modifier.weight(1f),
+                onClick = { modeOverride = "create"; message = null }
+            )
+        }
+
+        if (selected.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Tags.sharedList(selected).forEach { category ->
+                    Pill(
+                        category,
+                        selected = true,
+                        leading = AppIcons.Check,
+                        onClick = { toggle(category) }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        if (mode == "existing") {
+            if (available.isEmpty()) {
+                Text(
+                    "No categories yet. Use Create new.",
+                    color = p.textDim,
+                    fontSize = 13.sp
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.surface)
+                        .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    if (search.isEmpty()) {
+                        Text("Search categories", color = p.textDim, fontSize = 14.sp)
+                    }
+                    BasicTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = p.onSurface, fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(p.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                val filtered = available.filter {
+                    search.isBlank() || it.contains(search.trim(), ignoreCase = true)
+                }
+                if (filtered.isEmpty()) {
+                    Text(
+                        "No category matches \"$search\".",
+                        color = p.textDim,
+                        fontSize = 13.sp
+                    )
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 190.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        filtered.forEach { category ->
+                            val checked = selected.any { Tags.same(it, category) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (checked) p.accentDim else Color.Transparent)
+                                    .clickable { toggle(category) }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { toggle(category) },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = p.accent,
+                                        uncheckedColor = p.outline
+                                    )
+                                )
+                                Icon(
+                                    AppIcons.Tag,
+                                    contentDescription = null,
+                                    tint = p.purple,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    category,
+                                    color = p.onSurface,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (checked) {
+                                    Icon(
+                                        AppIcons.Check,
+                                        contentDescription = "Selected",
+                                        tint = p.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.surface)
+                        .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    if (newCategory.isEmpty()) {
+                        Text("New category", color = p.textDim, fontSize = 14.sp)
+                    }
+                    BasicTextField(
+                        value = newCategory,
+                        onValueChange = { newCategory = it; message = null },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            color = p.onSurface, fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(p.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = { create() }) {
+                    Text("Create", color = p.accent, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "If it already exists, the existing category is selected.",
+                color = p.textDim,
+                fontSize = 12.sp
+            )
+        }
+
+        val pickerMessage = message
+        if (pickerMessage != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                pickerMessage,
+                color = if (messageIsError) p.red else p.accent,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+/** Assign/edit shared categories for an existing Phonebook raw contact. */
+@Composable
+fun CategoryAssignmentDialog(
+    contactName: String,
+    allCategories: List<String>,
+    initialSelected: List<String>,
+    onCreateCategory: (String) -> Unit,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = LocalPalette.current
+    var selected by remember(initialSelected) {
+        mutableStateOf(Tags.sharedList(initialSelected))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surfaceHi,
+        title = {
+            Text(
+                "Categories · $contactName",
+                color = p.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    "Saved in this app for this Phonebook copy. It does not change Android system groups.",
+                    color = p.textDim,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                CategoryPicker(
+                    allCategories = allCategories,
+                    selected = selected,
+                    onSelectedChange = { selected = it },
+                    onCreateCategory = onCreateCategory
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(selected); onDismiss() }) {
+                Text("Save", color = p.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = p.textDim) }
+        }
+    )
 }
 
 
@@ -291,12 +633,15 @@ fun ExtraContactDialog(
     var notes by remember { mutableStateOf(initial?.notes ?: "") }
     var email by remember { mutableStateOf(initial?.email ?: "") }
     var birthdayInput by remember {
-        mutableStateOf(initial?.birthday?.let { Birthday.toInput(it) } ?: "")
+        val text = initial?.birthday?.let { Birthday.toInput(it) } ?: ""
+        mutableStateOf(TextFieldValue(text, TextRange(text.length)))
     }
+    var birthdayTouched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var lifeLimitAt by remember { mutableStateOf(initial?.lifeLimitAt ?: 0L) }
-    var newTag by remember { mutableStateOf("") }
-    val selectedTags = remember { mutableStateListOf<String>().apply { addAll(initial?.tags ?: emptyList()) } }
+    var selectedTags by remember {
+        mutableStateOf(Tags.sharedList(initial?.tags ?: emptyList()))
+    }
 
     fun trySave() {
         if (name.isBlank() && phone.isBlank()) {
@@ -310,13 +655,14 @@ fun ExtraContactDialog(
             error = "That email doesn't look right"
             return
         }
-        val birthday = Birthday.parseInput(birthdayInput)
+        val birthday = Birthday.parseInput(birthdayInput.text)
         if (birthday == null) {
-            error = "Birthday must be DD/MM, e.g. 05/12"
+            birthdayTouched = true
+            error = "Fix the birthday, or clear it to save without one"
             return
         }
         error = null
-        onSave(name, phone, selectedTags.toList(), notes, cleanEmail, birthday, lifeLimitAt)
+        onSave(name, phone, selectedTags, notes, cleanEmail, birthday, lifeLimitAt)
         onDismiss()
     }
 
@@ -338,47 +684,25 @@ fun ExtraContactDialog(
                 Spacer(Modifier.height(10.dp))
                 DialogField("Email", email, keyboard = KeyboardType.Email) { email = it }
                 Spacer(Modifier.height(10.dp))
-                DialogField("Birthday DD/MM", birthdayInput, keyboard = KeyboardType.Number) {
-                    birthdayInput = it
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("Tags", color = p.textDim, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                TagChips(all = allTags, selected = selectedTags) { tag ->
-                    if (tag in selectedTags) selectedTags.remove(tag) else selectedTags.add(tag)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.surface)
-                            .border(BorderStroke(1.dp, p.outline), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        if (newTag.isEmpty()) {
-                            Text("New tag", color = p.textDim, fontSize = 14.sp)
-                        }
-                        BasicTextField(
-                            value = newTag,
-                            onValueChange = { newTag = it },
-                            singleLine = true,
-                            textStyle = LocalTextStyle.current.copy(color = p.onSurface, fontSize = 14.sp),
-                            cursorBrush = SolidColor(p.accent),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                BirthdayField(
+                    value = birthdayInput,
+                    error = if (birthdayTouched) {
+                        Birthday.validationError(birthdayInput.text)
+                    } else {
+                        null
                     }
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = {
-                        val t = newTag.trim().replace(",", " ")
-                        if (t.isNotEmpty()) {
-                            onAddTag(t)
-                            if (t !in selectedTags) selectedTags.add(t)
-                            newTag = ""
-                        }
-                    }) { Text("Add", color = p.accent, fontWeight = FontWeight.Bold) }
+                ) {
+                    birthdayInput = it
+                    birthdayTouched = true
+                    if (Birthday.validationError(it.text) == null) error = null
                 }
+                Spacer(Modifier.height(12.dp))
+                CategoryPicker(
+                    allCategories = allTags,
+                    selected = selectedTags,
+                    onSelectedChange = { selectedTags = it },
+                    onCreateCategory = onAddTag
+                )
                 Spacer(Modifier.height(10.dp))
                 DialogField("Notes", notes, singleLine = false) { notes = it }
                 Spacer(Modifier.height(12.dp))
@@ -399,7 +723,7 @@ fun ExtraContactDialog(
     )
 }
 
-/** Create, rename and delete tags. Deleting a tag also strips it from every contact. */
+/** Create, rename and delete shared categories. Deleting strips it from Extra and Phonebook contacts. */
 @Composable
 fun ManageTagsDialog(
     tags: List<String>,
@@ -414,11 +738,12 @@ fun ManageTagsDialog(
     var renaming by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var renameError by remember { mutableStateOf<String?>(null) }
+    var addMessage by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.surfaceHi,
-        title = { Text("Tags", color = p.onSurface, fontWeight = FontWeight.Bold) },
+        title = { Text("Categories", color = p.onSurface, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -431,11 +756,11 @@ fun ManageTagsDialog(
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         if (newTag.isEmpty()) {
-                            Text("New tag", color = p.textDim, fontSize = 14.sp)
+                            Text("New category", color = p.textDim, fontSize = 14.sp)
                         }
                         BasicTextField(
                             value = newTag,
-                            onValueChange = { newTag = it },
+                            onValueChange = { newTag = it; addMessage = null },
                             singleLine = true,
                             textStyle = LocalTextStyle.current.copy(color = p.onSurface, fontSize = 14.sp),
                             cursorBrush = SolidColor(p.accent),
@@ -444,13 +769,27 @@ fun ManageTagsDialog(
                     }
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = {
-                        val t = newTag.trim().replace(",", " ")
-                        if (t.isNotEmpty()) { onAdd(t); newTag = "" }
+                        val t = Tags.clean(newTag)
+                        if (t.isNotEmpty()) {
+                            val existing = tags.firstOrNull { Tags.same(it, t) }
+                            if (existing != null) {
+                                addMessage = "\"$existing\" already exists"
+                            } else {
+                                onAdd(t)
+                                addMessage = "Created \"$t\""
+                            }
+                            newTag = ""
+                        }
                     }) { Text("Add", color = p.accent, fontWeight = FontWeight.Bold) }
+                }
+                val createdMessage = addMessage
+                if (createdMessage != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(createdMessage, color = p.accent, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(12.dp))
                 if (tags.isEmpty()) {
-                    Text("No tags yet. Add one above.", color = p.textDim, fontSize = 13.sp)
+                    Text("No categories yet. Add one above.", color = p.textDim, fontSize = 13.sp)
                 } else {
                     Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                         tags.forEach { tag ->
@@ -482,6 +821,11 @@ fun ManageTagsDialog(
                                             renameError = "Name can't be empty"
                                         } else if (clean.equals(tag, ignoreCase = true)) {
                                             renaming = null; renameError = null
+                                        } else if (tags.any {
+                                                Tags.same(it, clean) && !Tags.same(it, tag)
+                                            }
+                                        ) {
+                                            renameError = "That category already exists"
                                         } else {
                                             onRename(tag, clean)
                                             renaming = null; renameError = null
@@ -516,13 +860,13 @@ fun ManageTagsDialog(
                                         renaming = tag; renameText = tag; renameError = null
                                     }) {
                                         Icon(
-                                            AppIcons.Edit, contentDescription = "Rename tag",
+                                            AppIcons.Edit, contentDescription = "Rename category",
                                             tint = p.accent, modifier = Modifier.size(20.dp)
                                         )
                                     }
                                     IconButton(onClick = { onDelete(tag) }) {
                                         Icon(
-                                            AppIcons.Delete, contentDescription = "Delete tag",
+                                            AppIcons.Delete, contentDescription = "Delete category",
                                             tint = p.red, modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -543,12 +887,16 @@ fun ManageTagsDialog(
 fun PhonebookContactDialog(
     storages: List<ContactStorage>,
     defaultStorage: ContactStorage,
+    allCategories: List<String>,
+    onAddCategory: (String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (
         name: String,
         number: String,
         email: String,
         storage: ContactStorage,
+        categories: List<String>,
+        birthday: String,
         lifeLimitAt: Long
     ) -> Unit
 ) {
@@ -557,6 +905,9 @@ fun PhonebookContactDialog(
     var number by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var storage by remember(defaultStorage.key) { mutableStateOf(defaultStorage) }
+    var selectedCategories by remember { mutableStateOf<List<String>>(emptyList()) }
+    var birthdayInput by remember { mutableStateOf(TextFieldValue("")) }
+    var birthdayTouched by remember { mutableStateOf(false) }
     var lifeLimitAt by remember { mutableStateOf(0L) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -576,8 +927,17 @@ fun PhonebookContactDialog(
             error = storage.readOnlyReason ?: "Choose a writable storage"
             return
         }
+        val birthday = Birthday.parseInput(birthdayInput.text)
+        if (birthday == null) {
+            birthdayTouched = true
+            error = "Fix the birthday, or clear it to save without one"
+            return
+        }
         error = null
-        onSave(name, number, cleanEmail, storage, lifeLimitAt)
+        onSave(
+            name, number, cleanEmail, storage, selectedCategories,
+            birthday, lifeLimitAt
+        )
         onDismiss()
     }
 
@@ -592,6 +952,26 @@ fun PhonebookContactDialog(
                 DialogField("Number", number, keyboard = KeyboardType.Phone) { number = it }
                 Spacer(Modifier.height(10.dp))
                 DialogField("Email", email, keyboard = KeyboardType.Email) { email = it }
+                Spacer(Modifier.height(10.dp))
+                BirthdayField(
+                    value = birthdayInput,
+                    error = if (birthdayTouched) {
+                        Birthday.validationError(birthdayInput.text)
+                    } else {
+                        null
+                    }
+                ) {
+                    birthdayInput = it
+                    birthdayTouched = true
+                    if (Birthday.validationError(it.text) == null) error = null
+                }
+                Spacer(Modifier.height(12.dp))
+                CategoryPicker(
+                    allCategories = allCategories,
+                    selected = selectedCategories,
+                    onSelectedChange = { selectedCategories = it },
+                    onCreateCategory = onAddCategory
+                )
                 Spacer(Modifier.height(12.dp))
                 Text("Save to", color = p.textDim, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))

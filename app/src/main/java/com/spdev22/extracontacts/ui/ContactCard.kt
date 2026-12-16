@@ -209,7 +209,20 @@ fun DeviceContactCard(
                     tint = p.blue,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Pill(contact.typeLabel, tint = p.textDim)
+                contact.categories.take(1).forEach { category ->
+                    Pill(
+                        category,
+                        leading = AppIcons.Tag,
+                        tint = p.purple,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (contact.categories.size > 1) {
+                    Pill("+${contact.categories.size - 1}", tint = p.textDim)
+                }
+                if (contact.categories.isEmpty()) {
+                    Pill(contact.typeLabel, tint = p.textDim)
+                }
                 if (contact.extraPhones.isNotEmpty()) {
                     Pill("+${contact.extraPhones.size}", tint = p.blue)
                 }

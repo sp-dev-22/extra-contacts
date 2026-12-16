@@ -398,6 +398,9 @@ private fun TrashCard(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Pill(snapshot.storageLabel, leading = AppIcons.Storage, tint = p.blue)
+            snapshot.tags.forEach { category ->
+                Pill(category, leading = AppIcons.Tag, tint = p.purple)
+            }
             if (item.reason.isNotBlank()) Pill(item.reason, tint = p.textDim)
             Pill(
                 TrashMath.countdownLabel(item.autoDeleteAt),

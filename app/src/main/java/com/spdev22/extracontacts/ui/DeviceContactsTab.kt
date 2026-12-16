@@ -52,6 +52,8 @@ fun DeviceContactsTab(
     var confirmDelete by remember { mutableStateOf<DeviceContact?>(null) }
     var pendingMerge by remember { mutableStateOf<Pair<List<DeviceContact>, Long>?>(null) }
     var showStores by remember { mutableStateOf(false) }
+    var categoriesFor by remember { mutableStateOf<DeviceContact?>(null) }
+    var showManageCategories by remember { mutableStateOf(false) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -90,6 +92,7 @@ fun DeviceContactsTab(
     val selectionMode = state.deviceSelection.isNotEmpty()
     val grouped = state.mergeFilter != MergeFilter.ALL
     val storeOptions = listOf<String?>(null) + state.storages.filter { !it.isExtra }.map { it.key }
+    val categoryOptions = listOf<String?>(null) + state.tags
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -131,6 +134,22 @@ fun DeviceContactsTab(
                 onSelect = { vm.setMergeFilter(it) },
                 modifier = Modifier.weight(1f)
             )
+            FilterDropdown(
+                icon = AppIcons.Tag,
+                current = state.deviceTagFilter,
+                options = categoryOptions,
+                labelOf = { it ?: "All Categories" },
+                countOf = { deviceTagCount(state, it) },
+                onSelect = { vm.setDeviceTagFilter(it) },
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = { showManageCategories = true }) {
+                Icon(
+                    AppIcons.Tag,
+                    contentDescription = "Categories",
+                    tint = p.accentSoft
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
 
@@ -240,6 +259,7 @@ fun DeviceContactsTab(
             onCopyTo = { actionsFor = null; onCopyTo(contact) },
             onMoveTo = { actionsFor = null; onMoveTo(contact) },
             onLifeLimit = { actionsFor = null; onLifeLimit(contact) },
+            onCategories = { actionsFor = null; categoriesFor = contact },
             onOpen = {
                 IntentHelper.openInContacts(context, contact.contactId, contact.lookupKey)
             },
@@ -271,6 +291,32 @@ fun DeviceContactsTab(
             confirmTint = p.accent,
             onConfirm = { vm.mergeDeviceGroup(group, keepId) },
             onDismiss = { pendingMerge = null }
+        )
+    }
+
+    categoriesFor?.let { contact ->
+        // Use the freshest copy from state so reopening shows saved categories.
+        val current = state.device.firstOrNull {
+            it.rawContactId == contact.rawContactId
+        } ?: contact
+        CategoryAssignmentDialog(
+            contactName = current.name,
+            allCategories = state.tags,
+            initialSelected = current.categories,
+            onCreateCategory = { vm.addTag(it) },
+            onSave = { vm.setDeviceCategories(current, it) },
+            onDismiss = { categoriesFor = null }
+        )
+    }
+
+    if (showManageCategories) {
+        ManageTagsDialog(
+            tags = state.tags,
+            counts = tagCounts(state),
+            onAdd = { vm.addTag(it) },
+            onDelete = { vm.deleteTag(it) },
+            onRename = { old, new -> vm.renameTag(old, new) },
+            onDismiss = { showManageCategories = false }
         )
     }
 

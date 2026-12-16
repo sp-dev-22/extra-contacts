@@ -134,6 +134,7 @@ fun DeviceActionsSheet(
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onLifeLimit: () -> Unit,
+    onCategories: () -> Unit,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
@@ -144,6 +145,13 @@ fun DeviceActionsSheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Text(contact.name, color = p.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text("${contact.phone} · ${contact.storage.label}", color = p.textDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (contact.categories.isNotEmpty()) {
+                Text(
+                    contact.categories.joinToString(", "),
+                    color = p.purple, fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(10.dp))
             SheetAction(AppIcons.Call, "Call") { onCall(); onDismiss() }
             SheetAction(AppIcons.Whatsapp, "WhatsApp") { onWhatsapp(); onDismiss() }
@@ -152,6 +160,15 @@ fun DeviceActionsSheet(
             SheetAction(AppIcons.Copy, "Copy to…") { onCopyTo() }
             SheetAction(AppIcons.Move, "Move to…") { onMoveTo() }
             SheetAction(AppIcons.Clock, "LifeLimit", tint = p.red) { onLifeLimit() }
+            SheetAction(
+                AppIcons.Tag,
+                "Categories",
+                subtitle = if (contact.categories.isEmpty()) {
+                    "Create new or choose existing"
+                } else {
+                    contact.categories.joinToString(", ")
+                }
+            ) { onCategories() }
             SheetAction(AppIcons.Open, "Open") { onOpen(); onDismiss() }
             SheetAction(AppIcons.Edit, "Edit") { onEdit(); onDismiss() }
             SheetAction(AppIcons.Share, "Share") { onShare(); onDismiss() }

@@ -80,7 +80,7 @@ fun ExtraContactsTab(
                 icon = AppIcons.Tag,
                 current = state.tagFilter,
                 options = tagOptions,
-                labelOf = { it ?: "All Tags" },
+                labelOf = { it ?: "All Categories" },
                 countOf = { tag ->
                     if (tag == null) state.extra.size else tagCounts(state)[tag] ?: 0
                 },
@@ -110,7 +110,7 @@ fun ExtraContactsTab(
                 modifier = Modifier.weight(0.75f)
             )
             IconButton(onClick = { showManageTags = true }) {
-                Icon(AppIcons.Tag, contentDescription = "Tags", tint = p.accentSoft)
+                Icon(AppIcons.Tag, contentDescription = "Categories", tint = p.accentSoft)
             }
         }
         Spacer(Modifier.height(10.dp))

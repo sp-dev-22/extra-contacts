@@ -415,9 +415,13 @@ private fun AppScaffold(
         PhonebookContactDialog(
             storages = phonebookStorages,
             defaultStorage = defaultStorage,
+            allCategories = state.tags,
+            onAddCategory = { vm.addTag(it) },
             onDismiss = { showAddPhonebook = false },
-            onSave = { name, number, email, storage, lifeLimitAt ->
-                vm.addPhonebookContact(name, number, email, storage, lifeLimitAt)
+            onSave = { name, number, email, storage, categories, birthday, lifeLimitAt ->
+                vm.addPhonebookContact(
+                    name, number, email, storage, categories, birthday, lifeLimitAt
+                )
                 if (lifeLimitAt > 0L) requestNotifications()
             }
         )

@@ -21,6 +21,7 @@ import com.spdev22.extracontacts.data.ExtraContact
 import com.spdev22.extracontacts.data.LifeLimit
 import com.spdev22.extracontacts.data.Prefs
 import com.spdev22.extracontacts.data.StorageKind
+import com.spdev22.extracontacts.data.Tags
 import com.spdev22.extracontacts.data.ThemeMode
 import com.spdev22.extracontacts.data.TrashItem
 import com.spdev22.extracontacts.util.ContactIO
@@ -86,6 +87,7 @@ data class UiState(
     val extraFilter: ExtraFilter = ExtraFilter.ALL,
     val extraSort: ExtraSort = ExtraSort.NAME,
     val tagFilter: String? = null,
+    val deviceTagFilter: String? = null,
     val storageKeyFilter: String? = null,
     val hiddenStorageKeys: Set<String> = emptySet(),
     val hiddenKinds: Set<StorageKind> = emptySet(),
@@ -158,18 +160,31 @@ fun extraCount(state: UiState, filter: ExtraFilter): Int = when (filter) {
 }
 
 fun tagCounts(state: UiState): Map<String, Int> =
-    state.tags.associateWith { tag -> state.extra.count { tag in it.tags } }
+    state.tags.associateWith { tag ->
+        state.extra.count { c -> c.tags.any { Tags.same(it, tag) } } +
+            state.device.count { c -> c.categories.any { Tags.same(it, tag) } }
+    }
+
+fun deviceTagCount(state: UiState, tag: String?): Int =
+    if (tag == null) state.device.size
+    else state.device.count { c -> c.categories.any { Tags.same(it, tag) } }
 
 fun isStorageHidden(state: UiState, storage: ContactStorage): Boolean =
     storage.key in state.hiddenStorageKeys || storage.kind in state.hiddenKinds
 
-fun deviceStorageVisible(state: UiState): List<DeviceContact> = state.device.filter {
-    !isStorageHidden(state, it.storage) &&
-        (state.storageKeyFilter == null || it.storage.key == state.storageKeyFilter) &&
-        matches(
-            state.deviceQuery, it.name, it.phone, it.extraPhones.joinToString(" "),
-            it.typeLabel, it.storage.label, it.email
-        )
+fun deviceStorageVisible(state: UiState): List<DeviceContact> {
+    val categoryFilter = state.deviceTagFilter
+    return state.device.filter {
+        !isStorageHidden(state, it.storage) &&
+            (state.storageKeyFilter == null || it.storage.key == state.storageKeyFilter) &&
+            (categoryFilter == null ||
+                it.categories.any { category -> Tags.same(category, categoryFilter) }) &&
+            matches(
+                state.deviceQuery, it.name, it.phone, it.extraPhones.joinToString(" "),
+                it.typeLabel, it.storage.label, it.email,
+                it.categories.joinToString(" "), it.notes, it.organization
+            )
+    }
 }
 
 fun deviceVisibleList(state: UiState): List<DeviceContact> {
@@ -419,6 +434,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setExtraFilter(f: ExtraFilter) = _state.update { it.copy(extraFilter = f) }
     fun setExtraSort(s: ExtraSort) = _state.update { it.copy(extraSort = s) }
     fun setTagFilter(tag: String?) = _state.update { it.copy(tagFilter = tag) }
+    fun setDeviceTagFilter(tag: String?) =
+        _state.update { it.copy(deviceTagFilter = tag) }
     fun setStorageKeyFilter(key: String?) = _state.update { it.copy(storageKeyFilter = key) }
     fun setMergeFilter(f: MergeFilter) = _state.update { it.copy(mergeFilter = f) }
 
@@ -553,11 +570,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { db.renameTag(oldName, newName) }
             if (ok) {
-                _state.update {
-                    if (it.tagFilter == oldName) it.copy(tagFilter = newName) else it
+                _state.update { state ->
+                    val extraFilter = state.tagFilter
+                    val deviceFilter = state.deviceTagFilter
+                    state.copy(
+                        tagFilter = if (extraFilter != null &&
+                            Tags.same(extraFilter, oldName)
+                        ) newName else extraFilter,
+                        deviceTagFilter = if (deviceFilter != null &&
+                            Tags.same(deviceFilter, oldName)
+                        ) newName else deviceFilter
+                    )
                 }
                 refreshTags()
                 refreshExtra()
+                if (hasContactsPermission()) loadDeviceContacts()
                 say("Renamed \"$oldName\" to \"$newName\"")
             } else {
                 say("Could not rename \"$oldName\"")
@@ -568,10 +595,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteTag(name: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { db.deleteTag(name) }
-            _state.update { if (it.tagFilter == name) it.copy(tagFilter = null) else it }
+            _state.update { state ->
+                val extraFilter = state.tagFilter
+                val deviceFilter = state.deviceTagFilter
+                state.copy(
+                    tagFilter = if (extraFilter != null &&
+                        Tags.same(extraFilter, name)
+                    ) null else extraFilter,
+                    deviceTagFilter = if (deviceFilter != null &&
+                        Tags.same(deviceFilter, name)
+                    ) null else deviceFilter
+                )
+            }
             refreshTags()
             refreshExtra()
-            say("Removed tag \"$name\"")
+            if (hasContactsPermission()) loadDeviceContacts()
+            say("Removed category \"$name\"")
         }
     }
 
@@ -809,7 +848,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(loadingDevice = true, hasPermission = true) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val list = reader.load()
+                val categoriesByRaw = db.phonebookCategories()
+                val list = reader.load().map { contact ->
+                    contact.copy(
+                        categories = categoriesByRaw[contact.rawContactId].orEmpty()
+                    )
+                }
                 val storages = reader.loadStorages(list)
                 val limits = db.lifeLimits()
                 Triple(list, storages, limits)
@@ -845,6 +889,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     lifeLimits = limits
                 )
             }
+            refreshTags()
         }
     }
 
@@ -876,10 +921,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         number: String,
         email: String,
         storage: ContactStorage,
+        categories: List<String> = emptyList(),
+        birthday: String = "",
         lifeLimitAt: Long = 0L
     ) {
         if (storage.isExtra) {
-            addExtra(name, number, emptyList(), "", email, "", lifeLimitAt)
+            addExtra(name, number, categories, "", email, birthday, lifeLimitAt)
             return
         }
         if (!requireWritePermission()) return
@@ -894,11 +941,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     name = name.trim(),
                     phones = listOf(PhoneUtils.normalize(number)),
                     emails = listOf(email.trim()).filter { it.isNotBlank() },
+                    tags = Tags.sharedList(categories),
+                    birthday = birthday,
                     storageKey = storage.key,
                     storageLabel = storage.label,
                     lifeLimitAt = lifeLimitAt
                 )
                 val inserted = reader.insertSnapshot(snapshot, storage)
+                if (inserted.success) {
+                    db.setPhonebookCategories(inserted.rawContactId, snapshot.tags)
+                }
                 if (inserted.success && lifeLimitAt > System.currentTimeMillis()) {
                     val loaded = reader.loadOne(inserted.rawContactId)
                     db.upsertLifeLimit(
@@ -921,11 +973,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             loadDeviceContacts()
             refreshTrashAndLife()
+            refreshTags()
             scheduleReminders()
             say(
                 if (result.success) "Saved to ${storage.label}"
                 else "Could not save: ${result.message}"
             )
+        }
+    }
+
+    /** Saves shared categories for an existing Phonebook raw contact. */
+    fun setDeviceCategories(contact: DeviceContact, categories: List<String>) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                db.setPhonebookCategories(contact.rawContactId, categories)
+            }
+            loadDeviceContacts()
+            refreshTags()
+            say("Categories saved for ${contact.name}")
         }
     }
 
@@ -1229,6 +1294,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 failed++
                 continue
             }
+            if (!destination.isExtra && newRawId > 0L) {
+                // Categories are app-local for Phonebook, so assign them to
+                // the verified new raw id on both Copy and Move.
+                db.setPhonebookCategories(newRawId, snapshot.tags)
+            }
             if (primaryKey.isNotBlank()) destinationNumberKeys.add(primaryKey)
 
             if (mode == TransferMode.COPY) {
@@ -1266,7 +1336,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 ContactKind.PHONEBOOK -> {
                     val deleted = reader.deleteRawContact(snapshot.rawContactId)
-                    if (deleted) db.deleteLifeLimitForRaw(snapshot.rawContactId)
+                    if (deleted) {
+                        db.deleteLifeLimitForRaw(snapshot.rawContactId)
+                        db.deletePhonebookCategories(snapshot.rawContactId)
+                    }
                     deleted
                 }
             }
@@ -1410,11 +1483,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 updated.tags.forEach { db.addTag(it) }
                 true
             }
-            keeper.device != null -> reader.addMissingToRaw(
-                keeper.device.rawContactId,
-                keeper.storage,
-                merged
-            )
+            keeper.device != null -> {
+                val updated = reader.addMissingToRaw(
+                    keeper.device.rawContactId,
+                    keeper.storage,
+                    merged
+                )
+                if (updated) {
+                    db.setPhonebookCategories(
+                        keeper.device.rawContactId,
+                        merged.tags
+                    )
+                }
+                updated
+            }
             else -> false
         }
         if (!keeperUpdated) {
@@ -1463,8 +1545,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .flatMap { it.emails }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
-        val tags = snapshots.flatMap { it.tags }
-            .distinctBy { it.lowercase() }
+        val tags = Tags.sharedList(snapshots.flatMap { it.tags })
         val notes = snapshots.map { it.notes.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -1634,6 +1715,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         failed++
                         continue
                     }
+                    db.setPhonebookCategories(result.rawContactId, snapshot.tags)
                     if (contact.lifeLimitAt > System.currentTimeMillis()) {
                         val loaded = reader.loadOne(result.rawContactId)
                         db.upsertLifeLimit(
@@ -1659,6 +1741,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             loadDeviceContacts()
             refreshTrashAndLife()
+            refreshTags()
             scheduleReminders()
             say(
                 "Imported ${report.first} to ${destination.label}" +
@@ -1701,7 +1784,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     id = contact.rawContactId,
                     name = contact.name,
                     phone = contact.phone,
-                    tags = listOf(contact.storage.label),
+                    tags = Tags.sharedList(
+                        contact.categories,
+                        listOf(contact.storage.label)
+                    ),
                     notes = notes,
                     email = contact.email,
                     extraPhones = contact.extraPhones,
@@ -1709,7 +1795,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     lifeLimitAt = contact.lifeLimitAt
                 )
             }
-        val categories = contacts.flatMap { it.tags }.distinct()
+        val categories = Tags.sharedList(contacts.flatMap { it.tags })
         return when (format) {
             ExportFormat.VCF -> ContactIO.toVCard(contacts)
             ExportFormat.CSV -> ContactIO.toCsv(contacts)
