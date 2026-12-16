@@ -6,7 +6,7 @@ A private, offline contact manager for Android, built with Kotlin and Jetpack Co
 separate on-device database. It can also manage real Phonebook storages (Phone,
 SIM, Gmail and other accounts exposed by Android) without an INTERNET permission.
 
-Package: `com.spdev22.extracontacts` · Version 0.2.2 (6) · minSdk 26 · targetSdk 35
+Package: `com.spdev22.extracontacts` · Version 0.2.3 (7) · minSdk 26 · targetSdk 35
 
 ## Three bottom tabs
 
@@ -63,24 +63,50 @@ Quick Save uses the default save storage.
 
 ### T-Space (Temporary Space)
 
-A staging area for contact copies, made for sorting/merging old contact
-files. **Save to T-Space** from an Extra/Phonebook action sheet or batch
-selection, or import a vCard/CSV/JSON file directly into T-Space. Staging
-never changes the original contact or its LifeLimit, staged items are never
-auto-deleted, and staging an exact duplicate copy again is skipped and
-reported (contacts that only share a name/number but differ in other fields
-are kept).
+Named staging spaces for contact copies, made for sorting/editing/merging
+old contact files. Create multiple spaces (e.g. "Main", "Old files",
+"To check"), rename or delete them, and switch between them with counts;
+deleting a space asks first and deletes only its staged copies. Existing
+staged contacts land in "Main" automatically.
 
-In T-Space: search, select, remove, clear all, export selected/all as a
-vCard/CSV/JSON backup file, and Copy/Move out to a chosen writable storage
-(Extra/Phone/SIM/Gmail/other; WhatsApp/Telegram stay source-only). Copy
-keeps the staged item; Move removes it only after the destination save is
-verified, and a number already in the destination is skipped with the
-staged item kept. A duplicate preview (same number or similar name) merges
-groups inside T-Space into one keeper with numbers, emails, categories and
-notes combined. Categories and LifeLimit times are preserved in staged
-snapshots and exports; a LifeLimit starts for the new copy only on Move
-out, not on staging, import or Copy.
+**Save to T-Space** from an Extra/Phonebook action sheet or batch selection
+(choose the destination space when more than one exists), or import a
+vCard/CSV/JSON file directly into a chosen space. Staging never changes the
+original contact or its LifeLimit, staged items are never auto-deleted, and
+staging an exact duplicate copy again in the same space is skipped and
+reported (the same contact may live in different spaces; contacts that only
+share a name/number but differ in other fields are kept).
+
+Tap a staged contact to **edit its copy** — name, numbers, emails,
+categories, notes, birthday, organization, website, pinned and LifeLimit.
+Editing changes only the staged copy, never the original. If an edit makes
+it an exact duplicate of another item in the same space, both are kept and
+you are told; duplicate merge can combine them.
+
+In each space: search, select, remove, clear, copy/move selected items to
+another space (exact duplicates already there are skipped and reported),
+export selected/all as a vCard/CSV/JSON backup file, and Copy/Move out to a
+chosen writable storage (Extra/Phone/SIM/Gmail/other; WhatsApp/Telegram
+stay source-only). Copy keeps the staged item; Move removes it only after
+the destination save is verified, and a number already in the destination
+is skipped with the staged item kept. A duplicate preview (same number or
+similar name) merges groups inside the space into one keeper with numbers,
+emails, categories and notes combined. Categories and LifeLimit times are
+preserved in staged snapshots and exports; a LifeLimit starts for the new
+copy only on Move out, not on staging, import, editing or Copy.
+
+Exporting an item to a backup file or copying it out to a storage marks it
+**Saved**. Only then does **Delete original** unlock for that staged copy:
+one tap (plus confirm) deletes the original Extra/Phonebook contact it came
+from, straight to Trash so it stays recoverable. Before it is Saved the
+button is disabled with "Save or copy out first"; imported/merged copies
+show "No original". Editing a Saved copy locks Delete original again until
+the edited data is exported or copied out. **Replace original** writes the
+staged (edited) copy back over its original in one tap — the current
+original is saved to Trash first, so the old data stays recoverable.
+WhatsApp/Telegram originals are read-only here and are reported honestly
+instead of being changed. Both actions also work on a selection, with
+eligible counts and a partial-failure report.
 
 ### Trash
 
@@ -116,8 +142,9 @@ Theme, birthday reminders, notification/exact-alarm status, backup guidance.
 
 - No INTERNET, Firebase or analytics
 - Contacts/call only for Phonebook; notification/alarm/boot only for reminders
-- DB v1 → v2 → v3 → v4 is additive (Trash + LifeLimit, Phonebook
-  categories, then T-Space); Extra data is not dropped
+- DB v1 → v2 → v3 → v4 → v5 → v6 is additive (Trash + LifeLimit, Phonebook
+  categories, T-Space, named T-Spaces with existing items in "Main", then
+  T-Space Saved/original-state columns); Extra data is not dropped
 - T-Space export keeps categories and LifeLimit, but not the original
   source storage; only the first email is exported, as with other exports
 - SIM/Gmail write behaviour depends on OEM/provider and may reject or transform
@@ -127,9 +154,12 @@ Theme, birthday reminders, notification/exact-alarm status, backup guidance.
 
 ## Building
 
-GitHub Actions runs unit tests, then builds debug + R8 release APKs. Until a
-fixed keystore is configured in repository secrets, release is debug-key signed
-for testing; set up stable signing before real-data reliance.
+GitHub Actions runs unit tests, then builds debug + R8 release APKs. Since
+v0.2.3 every APK is signed with one fixed stable key (keystore committed
+AES-encrypted as `release.keystore.enc.b64`, decryption password in the
+`KEYSTORE_ENC_PASSWORD` repository secret), so each APK installs as an update
+over the previous one and app data survives. v0.2.3 itself needs one last
+uninstall/reinstall over v0.2.2 or older (export backups first).
 
 Local: JDK 17, Android SDK 35.
 
