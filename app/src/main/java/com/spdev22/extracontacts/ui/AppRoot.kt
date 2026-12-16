@@ -93,6 +93,7 @@ private fun AppScaffold(
     var showExtraImportExport by remember { mutableStateOf(false) }
     var showPhonebookImportExport by remember { mutableStateOf(false) }
     var transferRequest by remember { mutableStateOf<TransferRequest?>(null) }
+    var showSaveTSpaceChooser by remember { mutableStateOf(false) }
     var lifeExtra by remember { mutableStateOf<ExtraContact?>(null) }
     var lifeDevice by remember { mutableStateOf<DeviceContact?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
@@ -266,12 +267,27 @@ private fun AppScaffold(
                                 }
                             }
                             OutlinedButton(
-                                onClick = { vm.saveSelectedToTSpace() },
+                                onClick = {
+                                    if (state.tSpaces.size > 1) {
+                                        showSaveTSpaceChooser = true
+                                    } else {
+                                        vm.saveSelectedToTSpace()
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(AppIcons.Labs, null, tint = p.accent, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Save to T-Space (originals stay)", color = p.accent)
+                                Text(
+                                    if (state.tSpaces.size > 1) {
+                                        "Save to T-Space… (originals stay)"
+                                    } else {
+                                        "Save to \"" +
+                                            (selectedTSpace(state)?.name ?: "Main") +
+                                            "\" (originals stay)"
+                                    },
+                                    color = p.accent
+                                )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -484,6 +500,18 @@ private fun AppScaffold(
             onExported = { vm.markBackupDone() },
             onMessage = { vm.showMessage(it) },
             onDismiss = { showPhonebookImportExport = false }
+        )
+    }
+
+    if (showSaveTSpaceChooser) {
+        TSpaceChooserSheet(
+            title = "Save $selectionCount to T-Space",
+            subtitle = "Staging copies, originals stay. Exact duplicates " +
+                "in the chosen space are skipped.",
+            spaces = state.tSpaces,
+            selectedSpaceId = state.selectedTSpaceId,
+            onChoose = { space -> vm.saveSelectedToTSpace(space.id) },
+            onDismiss = { showSaveTSpaceChooser = false }
         )
     }
 

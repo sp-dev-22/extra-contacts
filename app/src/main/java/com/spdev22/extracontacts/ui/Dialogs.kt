@@ -52,6 +52,9 @@ import com.spdev22.extracontacts.data.ContactStorage
 import com.spdev22.extracontacts.data.ExtraContact
 import com.spdev22.extracontacts.data.LifeLimitMath
 import com.spdev22.extracontacts.data.LifeLimitUnit
+import com.spdev22.extracontacts.data.TSpaceItem
+import com.spdev22.extracontacts.data.TSpaceLogic
+import com.spdev22.extracontacts.data.TSpaceSpace
 import com.spdev22.extracontacts.data.Tags
 import com.spdev22.extracontacts.ui.theme.LocalPalette
 
@@ -993,6 +996,246 @@ fun PhonebookContactDialog(
         confirmButton = {
             TextButton(onClick = { trySave() }) {
                 Text("Add", color = p.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = p.textDim) }
+        }
+    )
+}
+
+/**
+ * Edit one staged T-Space copy. Saving changes ONLY the staged copy in its
+ * space — the original Extra/Phonebook contact is never written. Validation
+ * errors keep the dialog open with typed data intact.
+ */
+@Composable
+fun TSpaceEditDialog(
+    item: TSpaceItem,
+    spaceName: String,
+    allCategories: List<String>,
+    onAddCategory: (String) -> Unit,
+    onSave: (com.spdev22.extracontacts.data.ContactSnapshot) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = LocalPalette.current
+    val snapshot = item.snapshot
+    var name by remember(item.id) { mutableStateOf(snapshot.name) }
+    var phone by remember(item.id) { mutableStateOf(snapshot.phone) }
+    var extraPhones by remember(item.id) {
+        mutableStateOf(snapshot.phones.drop(1).joinToString(", "))
+    }
+    var emails by remember(item.id) {
+        mutableStateOf(snapshot.emails.joinToString(", "))
+    }
+    var notes by remember(item.id) { mutableStateOf(snapshot.notes) }
+    var organization by remember(item.id) { mutableStateOf(snapshot.organization) }
+    var website by remember(item.id) { mutableStateOf(snapshot.website) }
+    var pinned by remember(item.id) { mutableStateOf(snapshot.pinned) }
+    var birthdayInput by remember(item.id) {
+        val text = Birthday.toInput(snapshot.birthday)
+        mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+    }
+    var birthdayTouched by remember(item.id) { mutableStateOf(false) }
+    var lifeLimitAt by remember(item.id) { mutableStateOf(snapshot.lifeLimitAt) }
+    var selectedTags by remember(item.id) {
+        mutableStateOf(Tags.sharedList(snapshot.tags))
+    }
+    var error by remember(item.id) { mutableStateOf<String?>(null) }
+
+    fun splitList(raw: String): List<String> =
+        raw.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun trySave() {
+        val phones = listOf(phone) + splitList(extraPhones)
+        if (name.isBlank() && phones.all { it.isBlank() }) {
+            error = "Enter a name or a number"
+            return
+        }
+        val emailList = splitList(emails)
+        val badEmail = emailList.firstOrNull {
+            !(it.contains("@") && it.substringAfter("@").contains("."))
+        }
+        if (badEmail != null) {
+            error = "\"$badEmail\" doesn't look like an email"
+            return
+        }
+        val birthday = Birthday.parseInput(birthdayInput.text)
+        if (birthday == null) {
+            birthdayTouched = true
+            error = "Fix the birthday, or clear it to save without one"
+            return
+        }
+        error = null
+        onSave(
+            TSpaceLogic.editedSnapshot(
+                original = snapshot,
+                name = name,
+                phones = phones,
+                emails = emailList,
+                tags = selectedTags,
+                notes = notes,
+                birthday = birthday,
+                organization = organization,
+                website = website,
+                pinned = pinned,
+                lifeLimitAt = lifeLimitAt
+            )
+        )
+        onDismiss()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surfaceHi,
+        title = {
+            Text(
+                "Edit staged copy",
+                color = p.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    "In \"$spaceName\" · from ${item.sourceLabel}. " +
+                        "This changes only the staged copy — the original " +
+                        "contact stays unchanged.",
+                    color = p.textDim,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                DialogField("Name", name) { name = it }
+                Spacer(Modifier.height(10.dp))
+                DialogField("Number", phone, keyboard = KeyboardType.Phone) { phone = it }
+                Spacer(Modifier.height(10.dp))
+                DialogField(
+                    "Extra numbers (comma separated)",
+                    extraPhones,
+                    keyboard = KeyboardType.Phone
+                ) { extraPhones = it }
+                Spacer(Modifier.height(10.dp))
+                DialogField(
+                    "Emails (comma separated)",
+                    emails,
+                    keyboard = KeyboardType.Email
+                ) { emails = it }
+                Spacer(Modifier.height(10.dp))
+                BirthdayField(
+                    value = birthdayInput,
+                    error = if (birthdayTouched) {
+                        Birthday.validationError(birthdayInput.text)
+                    } else {
+                        null
+                    }
+                ) {
+                    birthdayInput = it
+                    birthdayTouched = true
+                    if (Birthday.validationError(it.text) == null) error = null
+                }
+                Spacer(Modifier.height(12.dp))
+                CategoryPicker(
+                    allCategories = allCategories,
+                    selected = selectedTags,
+                    onSelectedChange = { selectedTags = it },
+                    onCreateCategory = onAddCategory
+                )
+                Spacer(Modifier.height(10.dp))
+                DialogField("Notes", notes, singleLine = false) { notes = it }
+                Spacer(Modifier.height(10.dp))
+                DialogField("Organization", organization) { organization = it }
+                Spacer(Modifier.height(10.dp))
+                DialogField("Website", website, keyboard = KeyboardType.Uri) {
+                    website = it
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = pinned,
+                        onCheckedChange = { pinned = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = p.accent,
+                            uncheckedColor = p.outline
+                        )
+                    )
+                    Text("Pinned", color = p.onSurface, fontSize = 14.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                LifeLimitField(snapshot.lifeLimitAt) { lifeLimitAt = it }
+                Text(
+                    "LifeLimit stays in the staged copy; it starts only when " +
+                        "you Move this copy out to a storage.",
+                    color = p.textDim,
+                    fontSize = 12.sp
+                )
+                val err = error
+                if (err != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        err,
+                        color = p.red,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { trySave() }) {
+                Text("Save staged copy", color = p.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = p.textDim) }
+        }
+    )
+}
+
+/** Create or rename a named T-Space, with duplicate-name validation. */
+@Composable
+fun TSpaceSpaceNameDialog(
+    title: String,
+    initialName: String,
+    existingSpaces: List<TSpaceSpace>,
+    excludeSpaceId: Long = 0L,
+    confirmLabel: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = LocalPalette.current
+    var name by remember(initialName, excludeSpaceId) { mutableStateOf(initialName) }
+    var error by remember(initialName, excludeSpaceId) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surfaceHi,
+        title = { Text(title, color = p.onSurface, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                DialogField(
+                    "Space name",
+                    name,
+                    helper = "e.g. Old files, To check, Family",
+                    error = error
+                ) {
+                    name = it
+                    error = null
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val clean = TSpaceLogic.cleanSpaceName(name)
+                val validation = TSpaceLogic.spaceNameError(
+                    clean, existingSpaces, excludeSpaceId
+                )
+                if (validation != null) {
+                    error = validation
+                } else {
+                    onSave(clean)
+                    onDismiss()
+                }
+            }) {
+                Text(confirmLabel, color = p.accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

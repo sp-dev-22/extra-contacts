@@ -46,6 +46,8 @@ import com.spdev22.extracontacts.data.ContactStorage
 import com.spdev22.extracontacts.data.LifeLimitMath
 import com.spdev22.extracontacts.data.TSpaceItem
 import com.spdev22.extracontacts.data.TSpaceLogic
+import com.spdev22.extracontacts.data.TSpaceOriginalState
+import com.spdev22.extracontacts.data.TSpaceSpace
 import com.spdev22.extracontacts.ui.theme.LocalPalette
 import com.spdev22.extracontacts.util.ContactIO
 import kotlinx.coroutines.Dispatchers
@@ -53,18 +55,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Labs > T-Space: a staging area for contact copies. Originals are never
- * changed by staging, staged items are never auto-deleted, and Copy/Move
- * out touches only the staged item plus the chosen destination.
+ * Labs > T-Space: named staging spaces for contact copies. Originals are
+ * never changed by staging or by editing a staged copy, staged items are
+ * never auto-deleted, and Copy/Move out touches only the staged item plus
+ * the chosen destination. Every action here is scoped to the selected space.
  */
 @Composable
 fun TSpaceSection(vm: AppViewModel, state: UiState) {
     val p = LocalPalette.current
+    val space = selectedTSpace(state)
+    val spaceName = space?.name ?: "Main"
+    val currentItems = currentTSpaceItems(state)
     val visible = tSpaceVisibleList(state)
-    val selectedItems = state.tSpace.filter { it.id in state.tSpaceSelection }
+    val selectedItems = currentItems.filter { it.id in state.tSpaceSelection }
     // Actions work on the selection when there is one, otherwise on all
-    // staged items. The count is always shown on the button/confirm.
-    val actionItems = if (selectedItems.isNotEmpty()) selectedItems else state.tSpace
+    // staged items in this space. The count is always shown on the button.
+    val actionItems = if (selectedItems.isNotEmpty()) selectedItems else currentItems
     val actionScopeLabel = if (selectedItems.isNotEmpty()) "selected" else "all"
 
     var mergeByName by remember { mutableStateOf(false) }
@@ -77,9 +83,21 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
     var removeConfirm by remember { mutableStateOf(false) }
     var mergeAllConfirm by remember { mutableStateOf(false) }
     var mergeGroupConfirm by remember { mutableStateOf<List<TSpaceItem>?>(null) }
+    var editingItem by remember { mutableStateOf<TSpaceItem?>(null) }
+    var showCreateSpace by remember { mutableStateOf(false) }
+    var renameSpace by remember { mutableStateOf<TSpaceSpace?>(null) }
+    var deleteSpaceConfirm by remember { mutableStateOf<TSpaceSpace?>(null) }
+    var spaceTransferMove by remember { mutableStateOf<Boolean?>(null) }
+    var pendingSpaceTransfer by remember {
+        mutableStateOf<Pair<Boolean, TSpaceSpace>?>(null)
+    }
+    var deleteOriginalConfirm by remember { mutableStateOf<TSpaceItem?>(null) }
+    var replaceOriginalConfirm by remember { mutableStateOf<TSpaceItem?>(null) }
+    var batchDeleteOriginalsConfirm by remember { mutableStateOf(false) }
+    var batchReplaceOriginalsConfirm by remember { mutableStateOf(false) }
 
-    val duplicateGroups = remember(state.tSpace, mergeByName) {
-        TSpaceLogic.duplicateGroups(state.tSpace, mergeByName)
+    val duplicateGroups = remember(currentItems, mergeByName) {
+        TSpaceLogic.duplicateGroups(currentItems, mergeByName)
     }
 
     LazyColumn(
@@ -95,22 +113,79 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
                     fontSize = 15.sp
                 )
                 Text(
-                    "Staging copies for sorting and merging. Saving here never " +
-                        "changes the original contact, and nothing here is " +
-                        "auto-deleted. Copy out keeps the staged item; Move out " +
-                        "removes only the staged item after a verified save.",
+                    "Named staging spaces for sorting, editing and merging " +
+                        "copies. Saving or editing here never changes the " +
+                        "original contact, and nothing here is auto-deleted. " +
+                        "Tap a staged contact to edit its copy. Export or " +
+                        "Copy out marks it Saved and unlocks Delete " +
+                        "original; Replace original writes the staged copy " +
+                        "back over the original (old copy goes to Trash).",
                     color = p.textDim,
                     fontSize = 12.sp
                 )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.tSpaces.forEach { candidate ->
+                        Pill(
+                            "${candidate.name} ${candidate.itemCount}",
+                            leading = AppIcons.Labs,
+                            selected = candidate.id == space?.id,
+                            onClick = { vm.selectTSpace(candidate.id) }
+                        )
+                    }
+                    Pill(
+                        "New space",
+                        leading = AppIcons.Add,
+                        tint = p.accent,
+                        onClick = { showCreateSpace = true }
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Pill(
+                        "Rename \"$spaceName\"",
+                        leading = AppIcons.Edit,
+                        onClick = if (space == null) null else {
+                            { renameSpace = space }
+                        }
+                    )
+                    Pill(
+                        "Delete space",
+                        leading = AppIcons.Delete,
+                        tint = p.red,
+                        onClick = if (space == null || state.tSpaces.size <= 1) {
+                            null
+                        } else {
+                            { deleteSpaceConfirm = space }
+                        }
+                    )
+                    if (state.tSpaces.size <= 1) {
+                        Text(
+                            "Create another space to organise separately.",
+                            color = p.textDim,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 SearchField(
                     value = state.tSpaceQuery,
-                    hint = "Search T-Space",
+                    hint = "Search \"$spaceName\"",
                     onValueChange = { vm.setTSpaceQuery(it) }
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "${state.tSpace.size} staged · ${selectedItems.size} selected" +
+                    "${currentItems.size} staged in \"$spaceName\" · " +
+                        "${selectedItems.size} selected" +
                         if (state.tSpaceQuery.isNotBlank()) {
                             " · ${visible.size} matching search"
                         } else {
@@ -160,6 +235,28 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
                         }
                     )
                     Pill(
+                        "Copy selected to space…",
+                        leading = AppIcons.Copy,
+                        onClick = if (selectedItems.isEmpty() ||
+                            state.tSpaces.size <= 1
+                        ) {
+                            null
+                        } else {
+                            { spaceTransferMove = false }
+                        }
+                    )
+                    Pill(
+                        "Move selected to space…",
+                        leading = AppIcons.Move,
+                        onClick = if (selectedItems.isEmpty() ||
+                            state.tSpaces.size <= 1
+                        ) {
+                            null
+                        } else {
+                            { spaceTransferMove = true }
+                        }
+                    )
+                    Pill(
                         "Remove ${selectedItems.size}",
                         leading = AppIcons.Delete,
                         tint = p.red,
@@ -171,15 +268,40 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
                         "Clear all",
                         leading = AppIcons.Delete,
                         tint = p.red,
-                        onClick = if (state.tSpace.isEmpty()) null else {
+                        onClick = if (currentItems.isEmpty()) null else {
                             { clearConfirm = true }
+                        }
+                    )
+                    val deletableOriginals = selectedItems
+                        .count { TSpaceLogic.canDeleteOriginal(it) }
+                    Pill(
+                        "Delete originals $deletableOriginals",
+                        leading = AppIcons.Delete,
+                        tint = if (deletableOriginals > 0) p.red else p.textDim,
+                        onClick = if (deletableOriginals == 0) null else {
+                            { batchDeleteOriginalsConfirm = true }
+                        }
+                    )
+                    val replaceableOriginals = selectedItems
+                        .count { TSpaceLogic.canReplaceOriginal(it) }
+                    Pill(
+                        "Replace originals $replaceableOriginals",
+                        leading = AppIcons.Edit,
+                        tint = if (replaceableOriginals > 0) {
+                            p.accent
+                        } else {
+                            p.textDim
+                        },
+                        onClick = if (replaceableOriginals == 0) null else {
+                            { batchReplaceOriginalsConfirm = true }
                         }
                     )
                 }
                 if (actionItems.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Copy/Move will use $actionScopeLabel ${actionItems.size} item(s).",
+                        "Copy/Move out will use $actionScopeLabel " +
+                            "${actionItems.size} item(s) from \"$spaceName\".",
                         color = p.textDim,
                         fontSize = 11.sp
                     )
@@ -187,11 +309,11 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
             }
         }
 
-        if (state.tSpace.size >= 2) {
+        if (currentItems.size >= 2) {
             item {
                 LabsCard {
                     Text(
-                        "Duplicates in T-Space",
+                        "Duplicates in \"$spaceName\"",
                         color = p.onSurface,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
@@ -277,10 +399,11 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
             item {
                 EmptyState(
                     AppIcons.Labs,
-                    if (state.tSpace.isEmpty()) "T-Space empty" else "No matches",
-                    if (state.tSpace.isEmpty()) {
+                    if (currentItems.isEmpty()) "\"$spaceName\" empty" else "No matches",
+                    if (currentItems.isEmpty()) {
                         "Save contacts here from Extra/Phonebook actions, " +
-                            "batch selection, or import a file."
+                            "batch selection, or import a file. " +
+                            "Then tap a staged contact to edit its copy."
                     } else {
                         "Try a different search."
                     }
@@ -292,7 +415,10 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
                     item = item,
                     selected = item.id in state.tSpaceSelection,
                     onToggle = { vm.toggleTSpaceSelection(item.id) },
-                    onRemove = { vm.removeTSpaceItems(listOf(item.id)) }
+                    onEdit = { editingItem = item },
+                    onRemove = { vm.removeTSpaceItems(listOf(item.id)) },
+                    onDeleteOriginal = { deleteOriginalConfirm = item },
+                    onReplaceOriginal = { replaceOriginalConfirm = item }
                 )
             }
         }
@@ -304,6 +430,101 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
             vm = vm,
             state = state,
             onDismiss = { showFileSheet = false }
+        )
+    }
+
+    editingItem?.let { item ->
+        // Freshest copy from state, so reopening shows saved edits.
+        val current = state.tSpace.firstOrNull { it.id == item.id } ?: item
+        TSpaceEditDialog(
+            item = current,
+            spaceName = state.tSpaces
+                .firstOrNull { it.id == current.spaceId }?.name ?: spaceName,
+            allCategories = state.tags,
+            onAddCategory = { vm.addTag(it) },
+            onSave = { edited -> vm.editTSpaceItem(current, edited) },
+            onDismiss = { editingItem = null }
+        )
+    }
+
+    if (showCreateSpace) {
+        TSpaceSpaceNameDialog(
+            title = "New T-Space",
+            initialName = "",
+            existingSpaces = state.tSpaces,
+            confirmLabel = "Create",
+            onSave = { vm.createTSpaceSpace(it) },
+            onDismiss = { showCreateSpace = false }
+        )
+    }
+
+    renameSpace?.let { target ->
+        TSpaceSpaceNameDialog(
+            title = "Rename T-Space",
+            initialName = target.name,
+            existingSpaces = state.tSpaces,
+            excludeSpaceId = target.id,
+            confirmLabel = "Rename",
+            onSave = { vm.renameTSpaceSpace(target.id, it) },
+            onDismiss = { renameSpace = null }
+        )
+    }
+
+    deleteSpaceConfirm?.let { target ->
+        ConfirmDialog(
+            title = "Delete T-Space \"${target.name}\"?",
+            message = "This deletes the space and its ${target.itemCount} " +
+                "staged copy/copies. Original contacts are not touched. " +
+                "There is no undo.",
+            confirmLabel = "Delete space",
+            onConfirm = { vm.deleteTSpaceSpace(target.id) },
+            onDismiss = { deleteSpaceConfirm = null }
+        )
+    }
+
+    val transferMove = spaceTransferMove
+    if (transferMove != null) {
+        TSpaceChooserSheet(
+            title = if (transferMove) {
+                "Move ${selectedItems.size} to space"
+            } else {
+                "Copy ${selectedItems.size} to space"
+            },
+            subtitle = "From \"$spaceName\". Exact duplicates already in " +
+                "the destination space are skipped and reported.",
+            spaces = state.tSpaces.filter { it.id != space?.id },
+            selectedSpaceId = null,
+            onChoose = { destination ->
+                pendingSpaceTransfer = transferMove to destination
+            },
+            onDismiss = { spaceTransferMove = null }
+        )
+    }
+
+    pendingSpaceTransfer?.let { (move, destination) ->
+        ConfirmDialog(
+            title = if (move) "Move to \"${destination.name}\"?" else {
+                "Copy to \"${destination.name}\"?"
+            },
+            message = buildString {
+                append(
+                    "${if (move) "Move" else "Copy"} ${selectedItems.size} " +
+                        "staged item(s) from \"$spaceName\" to " +
+                        "\"${destination.name}\"."
+                )
+                append(
+                    "\n\nExact duplicates already in \"${destination.name}\" " +
+                        "are skipped" +
+                        if (move) " and stay in \"$spaceName\"." else "."
+                )
+                append("\n\nOriginal contacts are not touched.")
+            },
+            confirmLabel = if (move) "Move" else "Copy",
+            confirmTint = p.accent,
+            onConfirm = {
+                vm.transferTSpaceToSpace(selectedItems, destination.id, move)
+            },
+            onDismiss = { pendingSpaceTransfer = null }
         )
     }
 
@@ -361,11 +582,80 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
         )
     }
 
+    deleteOriginalConfirm?.let { target ->
+        ConfirmDialog(
+            title = "Delete original?",
+            message = "Delete the original \"${target.snapshot.name}\" " +
+                "(${target.sourceLabel})? It goes to Trash, so it stays " +
+                "recoverable for 30 days. The staged copy in " +
+                "\"$spaceName\" stays.",
+            confirmLabel = "Delete original",
+            onConfirm = { vm.deleteTSpaceOriginals(listOf(target)) },
+            onDismiss = { deleteOriginalConfirm = null }
+        )
+    }
+    replaceOriginalConfirm?.let { target ->
+        ConfirmDialog(
+            title = "Replace original?",
+            message = "Write this staged copy back over the original " +
+                "\"${target.snapshot.name}\" (${target.sourceLabel})? " +
+                "The current original is saved to Trash first, so the " +
+                "old data stays recoverable.",
+            confirmLabel = "Replace original",
+            confirmTint = p.accent,
+            onConfirm = { vm.replaceTSpaceOriginals(listOf(target)) },
+            onDismiss = { replaceOriginalConfirm = null }
+        )
+    }
+    if (batchDeleteOriginalsConfirm) {
+        val eligible = selectedItems.filter {
+            TSpaceLogic.canDeleteOriginal(it)
+        }
+        ConfirmDialog(
+            title = "Delete ${eligible.size} original(s)?",
+            message = "Delete the originals of ${eligible.size} selected " +
+                "Saved item(s)? They go to Trash (recoverable for " +
+                "30 days). Staged copies stay in \"$spaceName\"." +
+                if (eligible.size < selectedItems.size) {
+                    "\n\n${selectedItems.size - eligible.size} selected " +
+                        "item(s) are skipped: not Saved yet, no original, " +
+                        "or original already deleted."
+                } else {
+                    ""
+                },
+            confirmLabel = "Delete originals",
+            onConfirm = { vm.deleteTSpaceOriginals(eligible) },
+            onDismiss = { batchDeleteOriginalsConfirm = false }
+        )
+    }
+    if (batchReplaceOriginalsConfirm) {
+        val eligible = selectedItems.filter {
+            TSpaceLogic.canReplaceOriginal(it)
+        }
+        ConfirmDialog(
+            title = "Replace ${eligible.size} original(s)?",
+            message = "Write ${eligible.size} selected staged copy/copies " +
+                "back over their originals? Each current original is " +
+                "saved to Trash first, so old data stays recoverable." +
+                if (eligible.size < selectedItems.size) {
+                    "\n\n${selectedItems.size - eligible.size} selected " +
+                        "item(s) are skipped: no original or original " +
+                        "already deleted."
+                } else {
+                    ""
+                },
+            confirmLabel = "Replace originals",
+            confirmTint = p.accent,
+            onConfirm = { vm.replaceTSpaceOriginals(eligible) },
+            onDismiss = { batchReplaceOriginalsConfirm = false }
+        )
+    }
+
     if (removeConfirm) {
         ConfirmDialog(
             title = "Remove from T-Space?",
-            message = "${selectedItems.size} staged item(s) will be removed. " +
-                "Original contacts are not touched.",
+            message = "${selectedItems.size} staged item(s) will be removed " +
+                "from \"$spaceName\". Original contacts are not touched.",
             confirmLabel = "Remove",
             onConfirm = { vm.removeTSpaceItems(selectedItems.map { it.id }) },
             onDismiss = { removeConfirm = false }
@@ -373,9 +663,10 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
     }
     if (clearConfirm) {
         ConfirmDialog(
-            title = "Clear T-Space?",
-            message = "All ${state.tSpace.size} staged item(s) will be removed. " +
-                "Original contacts are not touched. There is no undo.",
+            title = "Clear \"$spaceName\"?",
+            message = "All ${currentItems.size} staged item(s) in " +
+                "\"$spaceName\" will be removed. Other spaces and original " +
+                "contacts are not touched. There is no undo.",
             confirmLabel = "Clear all",
             onConfirm = { vm.clearTSpace() },
             onDismiss = { clearConfirm = false }
@@ -399,7 +690,7 @@ fun TSpaceSection(vm: AppViewModel, state: UiState) {
         ConfirmDialog(
             title = "Merge all duplicates?",
             message = "Merge ${duplicateGroups.size} duplicate group(s) in " +
-                "T-Space by " +
+                "\"$spaceName\" by " +
                 (if (mergeByName) "similar name" else "same number") +
                 ". Each keeper keeps the combined numbers, emails, " +
                 "categories and notes. Original contacts are not touched.",
@@ -416,11 +707,14 @@ private fun TSpaceCard(
     item: TSpaceItem,
     selected: Boolean,
     onToggle: () -> Unit,
-    onRemove: () -> Unit
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+    onDeleteOriginal: () -> Unit,
+    onReplaceOriginal: () -> Unit
 ) {
     val p = LocalPalette.current
     val snapshot = item.snapshot
-    Column(Modifier.fillMaxWidth().clickable { onToggle() }) {
+    Column(Modifier.fillMaxWidth().clickable { onEdit() }) {
         LabsCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = selected, onCheckedChange = { onToggle() })
@@ -463,6 +757,16 @@ private fun TSpaceCard(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Pill("From ${item.sourceLabel}", leading = AppIcons.Storage, tint = p.blue)
+                if (item.isSecured) {
+                    Pill("Saved", leading = AppIcons.Check, tint = p.accent)
+                }
+                when (item.originalState) {
+                    TSpaceOriginalState.DELETED ->
+                        Pill("Original deleted", tint = p.red)
+                    TSpaceOriginalState.REPLACED ->
+                        Pill("Original replaced", tint = p.accent)
+                    TSpaceOriginalState.NONE -> Unit
+                }
                 snapshot.tags.forEach { category ->
                     Pill(category, leading = AppIcons.Tag, tint = p.purple)
                 }
@@ -476,16 +780,60 @@ private fun TSpaceCard(
                 if (snapshot.birthday.isNotBlank()) {
                     Pill("Birthday ${snapshot.birthday}", tint = p.textDim)
                 }
+                if (snapshot.pinned) {
+                    Pill("Pinned", leading = AppIcons.Pin, tint = p.accent)
+                }
+                if (snapshot.organization.isNotBlank()) {
+                    Pill(snapshot.organization, tint = p.textDim)
+                }
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Staged ${LifeLimitMath.dateLabel(item.stagedAt)} · no auto-delete",
+                    "Staged ${LifeLimitMath.dateLabel(item.stagedAt)} · " +
+                        "tap to edit copy",
                     color = p.textDim,
                     fontSize = 11.sp,
                     modifier = Modifier.weight(1f)
                 )
+                Pill(
+                    "Edit",
+                    leading = AppIcons.Edit,
+                    tint = p.accent,
+                    onClick = onEdit
+                )
+                Spacer(Modifier.width(6.dp))
                 Pill("Remove", leading = AppIcons.Delete, tint = p.red, onClick = onRemove)
+            }
+            Spacer(Modifier.height(6.dp))
+            val deleteReason = TSpaceLogic.deleteOriginalBlockReason(item)
+            val replaceReason = TSpaceLogic.replaceOriginalBlockReason(item)
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Pill(
+                    "Delete original",
+                    leading = AppIcons.Delete,
+                    tint = if (deleteReason == null) p.red else p.textDim,
+                    onClick = if (deleteReason == null) onDeleteOriginal else null
+                )
+                Pill(
+                    "Replace original",
+                    leading = AppIcons.Edit,
+                    tint = if (replaceReason == null) p.accent else p.textDim,
+                    onClick = if (replaceReason == null) {
+                        onReplaceOriginal
+                    } else {
+                        null
+                    }
+                )
+                val reason = deleteReason ?: replaceReason
+                if (reason != null) {
+                    Text(reason, color = p.textDim, fontSize = 11.sp)
+                }
             }
         }
     }
@@ -508,7 +856,14 @@ private fun TSpaceFileSheet(
     var selectedOnly by remember {
         mutableStateOf(state.tSpaceSelection.isNotEmpty())
     }
-    var pendingExport by remember { mutableStateOf<Pair<ExportFormat, Boolean>?>(null) }
+    var pendingExport by remember {
+        mutableStateOf<Triple<ExportFormat, Boolean, List<Long>>?>(null)
+    }
+    val currentSpace = selectedTSpace(state)
+    val currentItems = currentTSpaceItems(state)
+    var importSpaceId by remember(state.selectedTSpaceId) {
+        mutableStateOf(state.selectedTSpaceId)
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*")
@@ -529,7 +884,10 @@ private fun TSpaceFileSheet(
                 working = false
                 if (ok) {
                     vm.markBackupDone()
-                    vm.showMessage("Exported T-Space backup")
+                    // Exported = secured: unlocks Delete original for
+                    // exactly the items written to this backup file.
+                    vm.markTSpaceExported(pending.third)
+                    vm.showMessage("Exported T-Space backup · items marked Saved")
                     onDismiss()
                 } else {
                     vm.showMessage("Export failed — try another location")
@@ -545,6 +903,7 @@ private fun TSpaceFileSheet(
             working = true
             val skip = skipDuplicates
             val keepCategories = asCategories
+            val destinationSpaceId = importSpaceId
             scope.launch {
                 val parsed = withContext(Dispatchers.IO) {
                     runCatching {
@@ -569,7 +928,8 @@ private fun TSpaceFileSheet(
                         vm.importToTSpace(
                             contacts,
                             skip,
-                            if (keepCategories) parsed.second else emptyList()
+                            if (keepCategories) parsed.second else emptyList(),
+                            destinationSpaceId
                         )
                         onDismiss()
                     }
@@ -591,7 +951,8 @@ private fun TSpaceFileSheet(
                 fontSize = 17.sp
             )
             Text(
-                "${state.tSpace.size} staged · ${state.tSpaceSelection.size} selected",
+                "${currentItems.size} staged in \"${currentSpace?.name ?: "Main"}\" · " +
+                    "${state.tSpaceSelection.size} selected",
                 color = p.textDim,
                 fontSize = 12.sp
             )
@@ -617,7 +978,14 @@ private fun TSpaceFileSheet(
                 ExportFormat.entries.forEach { format ->
                     Pill(format.label, leading = AppIcons.Download, onClick = {
                         if (!working && vm.tSpaceExportCount(selectedOnly) > 0) {
-                            pendingExport = format to selectedOnly
+                            val exportIds = if (selectedOnly) {
+                                currentItems
+                                    .filter { it.id in state.tSpaceSelection }
+                                    .map { it.id }
+                            } else {
+                                currentItems.map { it.id }
+                            }
+                            pendingExport = Triple(format, selectedOnly, exportIds)
                             exportLauncher.launch("t-space-contacts.${format.ext}")
                         }
                     })
@@ -626,6 +994,23 @@ private fun TSpaceFileSheet(
             Spacer(Modifier.height(18.dp))
             Text("Import into T-Space", color = p.textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
+            Text("Destination space", color = p.textDim, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                state.tSpaces.forEach { candidate ->
+                    Pill(
+                        "${candidate.name} ${candidate.itemCount}",
+                        leading = AppIcons.Labs,
+                        selected = candidate.id == importSpaceId,
+                        onClick = { importSpaceId = candidate.id }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Pill(
                 "Skip duplicates",
                 selected = skipDuplicates,
@@ -656,11 +1041,87 @@ private fun TSpaceFileSheet(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "vCard, CSV or JSON. Imported contacts are staged only — " +
-                    "nothing is added to Extra/Phonebook until you Copy/Move out. " +
-                    "Turn Skip duplicates off to stage duplicates for merging.",
+                "vCard, CSV or JSON. Imported contacts are staged only in " +
+                    "the chosen space — nothing is added to Extra/Phonebook " +
+                    "until you Copy/Move out. Turn Skip duplicates off to " +
+                    "stage duplicates for merging.",
                 color = p.textDim, fontSize = 11.sp
             )
+        }
+    }
+}
+
+/**
+ * Chooses a named T-Space destination (Save to T-Space, or copy/move
+ * between spaces). Counts are shown so the destination is never a guess.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TSpaceChooserSheet(
+    title: String,
+    subtitle: String,
+    spaces: List<TSpaceSpace>,
+    selectedSpaceId: Long?,
+    onChoose: (TSpaceSpace) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = LocalPalette.current
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = p.surfaceHi) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 24.dp)
+        ) {
+            Text(
+                title,
+                color = p.onSurface,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp
+            )
+            Text(subtitle, color = p.textDim, fontSize = 12.sp)
+            Spacer(Modifier.height(12.dp))
+            if (spaces.isEmpty()) {
+                Text("No T-Space available.", color = p.textDim, fontSize = 13.sp)
+            }
+            spaces.forEach { space ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { onChoose(space); onDismiss() }
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        AppIcons.Labs,
+                        contentDescription = null,
+                        tint = p.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            space.name,
+                            color = p.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${space.itemCount} staged",
+                            color = p.textDim,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (space.id == selectedSpaceId) {
+                        Icon(
+                            AppIcons.Check,
+                            contentDescription = "Selected",
+                            tint = p.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -51,6 +51,7 @@ fun ExtraContactsTab(
     var actionsFor by remember { mutableStateOf<ExtraContact?>(null) }
     var confirmDelete by remember { mutableStateOf<ExtraContact?>(null) }
     var showManageTags by remember { mutableStateOf(false) }
+    var saveTSpaceFor by remember { mutableStateOf<ExtraContact?>(null) }
 
     val selectionMode = state.extraSelection.isNotEmpty()
     val grouped = state.extraFilter == ExtraFilter.DUPLICATE_NUMBERS ||
@@ -199,13 +200,37 @@ fun ExtraContactsTab(
             onShare = { IntentHelper.share(context, "${contact.name}\n${contact.phone}") },
             defaultLabel = state.effectiveDefaultStorage().label,
             onSaveDefault = { actionsFor = null; onSaveDefault(contact) },
-            onSaveTSpace = { actionsFor = null; vm.saveExtraToTSpace(listOf(contact)) },
+            onSaveTSpace = {
+                actionsFor = null
+                if (state.tSpaces.size > 1) {
+                    saveTSpaceFor = contact
+                } else {
+                    vm.saveExtraToTSpace(listOf(contact))
+                }
+            },
+            tSpaceSubtitle = if (state.tSpaces.size > 1) {
+                "Choose space · original stays"
+            } else {
+                "To \"${selectedTSpace(state)?.name ?: "Main"}\" · original stays"
+            },
             onCopyTo = { actionsFor = null; onCopyTo(contact) },
             onMoveTo = { actionsFor = null; onMoveTo(contact) },
             onLifeLimit = { actionsFor = null; onLifeLimit(contact) },
             onEdit = { editing = contact },
             onPin = { vm.togglePin(contact) },
             onDelete = { confirmDelete = contact }
+        )
+    }
+
+    saveTSpaceFor?.let { contact ->
+        TSpaceChooserSheet(
+            title = "Save to T-Space",
+            subtitle = "${contact.name} · staging copy, original stays. " +
+                "Exact duplicates in the chosen space are skipped.",
+            spaces = state.tSpaces,
+            selectedSpaceId = state.selectedTSpaceId,
+            onChoose = { space -> vm.saveExtraToTSpace(listOf(contact), space.id) },
+            onDismiss = { saveTSpaceFor = null }
         )
     }
 

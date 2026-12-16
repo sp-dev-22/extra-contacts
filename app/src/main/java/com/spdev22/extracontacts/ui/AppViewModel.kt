@@ -23,6 +23,8 @@ import com.spdev22.extracontacts.data.Prefs
 import com.spdev22.extracontacts.data.StorageKind
 import com.spdev22.extracontacts.data.TSpaceItem
 import com.spdev22.extracontacts.data.TSpaceLogic
+import com.spdev22.extracontacts.data.TSpaceOriginalState
+import com.spdev22.extracontacts.data.TSpaceSpace
 import com.spdev22.extracontacts.data.Tags
 import com.spdev22.extracontacts.data.ThemeMode
 import com.spdev22.extracontacts.data.TrashItem
@@ -100,7 +102,10 @@ data class UiState(
     val defaultStorageKey: String = ContactStorage.EXTRA.key,
     val trash: List<TrashItem> = emptyList(),
     val lifeLimits: List<LifeLimit> = emptyList(),
+    /** Staged items across ALL named T-Spaces; scope via [currentTSpaceItems]. */
     val tSpace: List<TSpaceItem> = emptyList(),
+    val tSpaces: List<TSpaceSpace> = emptyList(),
+    val selectedTSpaceId: Long = 0L,
     val tSpaceQuery: String = "",
     val tSpaceSelection: Set<Long> = emptySet(),
     val message: String? = null,
@@ -224,8 +229,20 @@ fun mergeCount(state: UiState, filter: MergeFilter): Int {
     }
 }
 
+/** The selected named T-Space, falling back to the first space. */
+fun selectedTSpace(state: UiState): TSpaceSpace? =
+    state.tSpaces.firstOrNull { it.id == state.selectedTSpaceId }
+        ?: state.tSpaces.firstOrNull()
+
+/** Staged items in the selected space only. */
+fun currentTSpaceItems(state: UiState): List<TSpaceItem> {
+    val spaceId = selectedTSpace(state)?.id ?: return state.tSpace
+    return state.tSpace.filter { it.spaceId == spaceId }
+}
+
 fun tSpaceVisibleList(state: UiState): List<TSpaceItem> =
-    state.tSpace.filter { TSpaceLogic.matchesQuery(it.snapshot, state.tSpaceQuery) }
+    currentTSpaceItems(state)
+        .filter { TSpaceLogic.matchesQuery(it.snapshot, state.tSpaceQuery) }
 
 fun storageCounts(state: UiState): Map<ContactSource, Int> =
     ContactSource.entries.associateWith { source ->
@@ -484,13 +501,101 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshTSpace() = viewModelScope.launch {
-        val items = withContext(Dispatchers.IO) { db.tSpaceItems() }
+        val (spaces, items) = withContext(Dispatchers.IO) {
+            db.tSpaceSpaces() to db.tSpaceItems()
+        }
         _state.update { state ->
-            val ids = items.map { it.id }.toSet()
+            val selectedId = when {
+                spaces.any { it.id == state.selectedTSpaceId } ->
+                    state.selectedTSpaceId
+                spaces.any { it.id == prefs.selectedTSpaceId } ->
+                    prefs.selectedTSpaceId
+                else -> spaces.firstOrNull()?.id ?: 0L
+            }
+            if (selectedId > 0L) prefs.selectedTSpaceId = selectedId
+            val currentIds = items
+                .filter { it.spaceId == selectedId }
+                .map { it.id }.toSet()
             state.copy(
+                tSpaces = spaces,
+                selectedTSpaceId = selectedId,
                 tSpace = items,
-                tSpaceSelection = state.tSpaceSelection.intersect(ids)
+                tSpaceSelection = state.tSpaceSelection.intersect(currentIds)
             )
+        }
+    }
+
+    /** Switches the active named T-Space; selection is per-space. */
+    fun selectTSpace(spaceId: Long) {
+        if (_state.value.tSpaces.none { it.id == spaceId }) return
+        prefs.selectedTSpaceId = spaceId
+        _state.update {
+            it.copy(selectedTSpaceId = spaceId, tSpaceSelection = emptySet())
+        }
+    }
+
+    fun createTSpaceSpace(name: String) {
+        val clean = TSpaceLogic.cleanSpaceName(name)
+        val error = TSpaceLogic.spaceNameError(clean, _state.value.tSpaces)
+        if (error != null) {
+            say(error)
+            return
+        }
+        viewModelScope.launch {
+            val id = withContext(Dispatchers.IO) { db.createTSpaceSpace(clean) }
+            if (id == -1L) {
+                say("\"$clean\" already exists")
+            } else {
+                prefs.selectedTSpaceId = id
+                _state.update {
+                    it.copy(selectedTSpaceId = id, tSpaceSelection = emptySet())
+                }
+                refreshTSpace()
+                say("Created T-Space \"$clean\"")
+            }
+        }
+    }
+
+    fun renameTSpaceSpace(spaceId: Long, name: String) {
+        val clean = TSpaceLogic.cleanSpaceName(name)
+        val error = TSpaceLogic.spaceNameError(
+            clean, _state.value.tSpaces, excludeSpaceId = spaceId
+        )
+        if (error != null) {
+            say(error)
+            return
+        }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                db.renameTSpaceSpace(spaceId, clean)
+            }
+            refreshTSpace()
+            say(if (ok) "Renamed T-Space to \"$clean\"" else "Could not rename T-Space")
+        }
+    }
+
+    /**
+     * Deletes a space and its staged copies. UI confirms first, stating the
+     * staged-copy count; originals are never touched. Last space is kept.
+     */
+    fun deleteTSpaceSpace(spaceId: Long) {
+        val space = _state.value.tSpaces.firstOrNull { it.id == spaceId } ?: return
+        if (_state.value.tSpaces.size <= 1) {
+            say("Keep at least one T-Space")
+            return
+        }
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { db.deleteTSpaceSpace(spaceId) }
+            if (removed < 0) {
+                say("Could not delete T-Space \"${space.name}\"")
+            } else {
+                _state.update { it.copy(tSpaceSelection = emptySet()) }
+                refreshTSpace()
+                say(
+                    "Deleted T-Space \"${space.name}\" and $removed staged " +
+                        "copy/copies · originals unchanged"
+                )
+            }
         }
     }
 
@@ -1483,19 +1588,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- T-Space ---------------------------------------------------------
 
-    fun saveExtraToTSpace(contacts: List<ExtraContact>) =
-        stageSnapshots(contacts.map { ContactSnapshot.fromExtra(it) })
+    fun saveExtraToTSpace(
+        contacts: List<ExtraContact>,
+        spaceId: Long = _state.value.selectedTSpaceId
+    ) = stageSnapshots(contacts.map { ContactSnapshot.fromExtra(it) }, spaceId)
 
-    fun saveDeviceToTSpace(contacts: List<DeviceContact>) =
-        stageSnapshots(contacts.map { ContactSnapshot.fromDevice(it) })
+    fun saveDeviceToTSpace(
+        contacts: List<DeviceContact>,
+        spaceId: Long = _state.value.selectedTSpaceId
+    ) = stageSnapshots(contacts.map { ContactSnapshot.fromDevice(it) }, spaceId)
 
     /** Batch staging from the Extra/Phonebook selection bar. */
-    fun saveSelectedToTSpace() {
+    fun saveSelectedToTSpace(spaceId: Long = _state.value.selectedTSpaceId) {
         val s = _state.value
         when (s.tab) {
-            0 -> saveExtraToTSpace(s.extra.filter { it.id in s.extraSelection })
+            0 -> saveExtraToTSpace(
+                s.extra.filter { it.id in s.extraSelection }, spaceId
+            )
             1 -> saveDeviceToTSpace(
-                s.device.filter { it.rawContactId in s.deviceSelection }
+                s.device.filter { it.rawContactId in s.deviceSelection }, spaceId
             )
         }
     }
@@ -1505,11 +1616,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * they are and their LifeLimits are not touched; only an exact content
      * duplicate already staged is skipped (and reported).
      */
-    private fun stageSnapshots(snapshots: List<ContactSnapshot>) {
+    private fun stageSnapshots(snapshots: List<ContactSnapshot>, spaceId: Long) {
         if (snapshots.isEmpty()) return
+        val spaceName = _state.value.tSpaces
+            .firstOrNull { it.id == spaceId }?.name
+            ?: selectedTSpace(_state.value)?.name ?: "T-Space"
         viewModelScope.launch {
             val (added, skipped) = withContext(Dispatchers.IO) {
-                db.insertTSpaceBatch(snapshots, skipExactDuplicates = true)
+                db.insertTSpaceBatch(spaceId, snapshots, skipExactDuplicates = true)
             }
             _state.update {
                 it.copy(extraSelection = emptySet(), deviceSelection = emptySet())
@@ -1517,7 +1631,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshTSpace()
             refreshTags()
             val parts = ArrayList<String>()
-            parts.add("Saved $added to T-Space")
+            parts.add("Saved $added to \"$spaceName\"")
             if (skipped > 0) parts.add("$skipped already there")
             parts.add("originals unchanged")
             say(parts.joinToString(" · "))
@@ -1533,12 +1647,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Clears the selected space only. */
     fun clearTSpace() {
+        val space = selectedTSpace(_state.value) ?: return
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) { db.clearTSpace() }
+            val removed = withContext(Dispatchers.IO) { db.clearTSpace(space.id) }
             _state.update { it.copy(tSpaceSelection = emptySet()) }
             refreshTSpace()
-            say("Cleared T-Space ($removed)")
+            say("Cleared \"${space.name}\" ($removed)")
+        }
+    }
+
+    /**
+     * Saves an edited staged copy. Only the staged copy changes; the
+     * original contact is untouched. If the edit makes it an exact
+     * duplicate of another item in the same space, both are kept and the
+     * user is told (duplicate merge can combine them).
+     */
+    fun editTSpaceItem(item: TSpaceItem, edited: ContactSnapshot) {
+        val duplicate = TSpaceLogic.exactDuplicateOf(
+            edited,
+            _state.value.tSpace.filter { it.spaceId == item.spaceId },
+            excludeItemId = item.id
+        )
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                db.updateTSpaceItem(item.id, edited)
+            }
+            refreshTSpace()
+            refreshTags()
+            say(
+                when {
+                    !ok -> "Could not save staged edit"
+                    duplicate != null ->
+                        "Saved staged copy · now an exact duplicate of " +
+                            "\"${duplicate.snapshot.name}\" in this space — " +
+                            "both kept, merge duplicates to combine"
+                    else -> "Saved staged copy · original unchanged"
+                }
+            )
+        }
+    }
+
+    /** Copies/moves selected staged items into another named T-Space. */
+    fun transferTSpaceToSpace(
+        items: List<TSpaceItem>,
+        destinationSpaceId: Long,
+        move: Boolean
+    ) {
+        if (items.isEmpty()) return
+        val destinationName = _state.value.tSpaces
+            .firstOrNull { it.id == destinationSpaceId }?.name ?: "T-Space"
+        viewModelScope.launch {
+            val (done, skipped) = withContext(Dispatchers.IO) {
+                db.transferTSpaceItems(
+                    items.map { it.id }, destinationSpaceId, move
+                )
+            }
+            _state.update { it.copy(tSpaceSelection = emptySet()) }
+            refreshTSpace()
+            val verb = if (move) "Moved" else "Copied"
+            say(
+                "$verb $done to \"$destinationName\"" +
+                    if (skipped > 0) {
+                        " · skipped $skipped exact duplicate(s) already there"
+                    } else {
+                        ""
+                    }
+            )
         }
     }
 
@@ -1596,6 +1772,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 continue
             }
             if (mode == TransferMode.COPY) {
+                // Copied out = secured: Delete original unlocks for it.
+                db.markTSpaceSecured(listOf(item.id))
                 done++
                 continue
             }
@@ -1610,12 +1788,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 )
                 if (backupTrashId == -1L) {
+                    // Destination copy exists, staged item kept: secured.
+                    db.markTSpaceSecured(listOf(item.id))
                     copiedButKept++
                     continue
                 }
             }
             if (db.deleteTSpaceBatch(listOf(item.id)) != 1) {
                 if (backupTrashId != -1L) db.deleteTrash(backupTrashId)
+                db.markTSpaceSecured(listOf(item.id))
                 copiedButKept++
                 continue
             }
@@ -1634,6 +1815,285 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return parts.joinToString(" · ")
     }
 
+    /** Marks exported staged items secured (unlocks Delete original). */
+    fun markTSpaceExported(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { db.markTSpaceSecured(ids) }
+            refreshTSpace()
+        }
+    }
+
+    /**
+     * Direct "Delete original" for staged items. Gated per item by
+     * [TSpaceLogic.canDeleteOriginal]: known original + secured (exported
+     * or copied out first). The original goes to Trash, never permanent
+     * delete. Works for one item or a selected batch with a partial report.
+     */
+    fun deleteTSpaceOriginals(items: List<TSpaceItem>) {
+        if (items.isEmpty()) return
+        if (items.any { it.snapshot.kind == ContactKind.PHONEBOOK } &&
+            !requireWritePermission()
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                items.map { deleteTSpaceOriginalInternal(it) }
+            }
+            _state.update { it.copy(tSpaceSelection = emptySet()) }
+            refreshAll()
+            scheduleReminders()
+            say(originalActionReport("Deleted original", results))
+        }
+    }
+
+    /**
+     * One-click "Replace original": writes each staged (edited) copy back
+     * over its original contact in place. The current original is
+     * snapshotted to Trash first, so the old data stays recoverable.
+     */
+    fun replaceTSpaceOriginals(items: List<TSpaceItem>) {
+        if (items.isEmpty()) return
+        if (items.any { it.snapshot.kind == ContactKind.PHONEBOOK } &&
+            !requireWritePermission()
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                items.map { replaceTSpaceOriginalInternal(it) }
+            }
+            _state.update { it.copy(tSpaceSelection = emptySet()) }
+            refreshAll()
+            scheduleReminders()
+            say(originalActionReport("Replaced original", results))
+        }
+    }
+
+    private fun originalActionReport(
+        verb: String,
+        results: List<Pair<Boolean, String>>
+    ): String {
+        if (results.size == 1) return results.first().second
+        val done = results.count { it.first }
+        val failed = results.filter { !it.first }
+        val parts = ArrayList<String>()
+        parts.add("$verb for $done of ${results.size}")
+        if (failed.isNotEmpty()) {
+            parts.add(
+                "failed ${failed.size}: " +
+                    failed.take(3).joinToString("; ") { it.second }
+            )
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun deleteTSpaceOriginalInternal(
+        item: TSpaceItem
+    ): Pair<Boolean, String> {
+        val name = item.snapshot.name.ifBlank { item.snapshot.phone }
+        TSpaceLogic.deleteOriginalBlockReason(item)?.let { reason ->
+            return false to "$name: $reason"
+        }
+        return when (item.snapshot.kind) {
+            ContactKind.EXTRA -> {
+                val contact = db.get(item.snapshot.extraId)
+                if (contact == null) {
+                    db.setTSpaceOriginalState(item.id, TSpaceOriginalState.DELETED)
+                    false to "$name: original no longer exists"
+                } else {
+                    val trashId = db.moveExtraToTrash(
+                        contact,
+                        ContactOperations.autoDeleteAt(),
+                        "Deleted from T-Space"
+                    )
+                    if (trashId == -1L) {
+                        false to "$name: could not move original to Trash"
+                    } else {
+                        db.setTSpaceOriginalState(
+                            item.id, TSpaceOriginalState.DELETED
+                        )
+                        true to "Deleted original $name to Trash"
+                    }
+                }
+            }
+            ContactKind.PHONEBOOK -> {
+                val loaded = reader.loadOne(item.snapshot.rawContactId)
+                when {
+                    loaded == null -> {
+                        db.setTSpaceOriginalState(
+                            item.id, TSpaceOriginalState.DELETED
+                        )
+                        false to "$name: original no longer exists"
+                    }
+                    loaded.storage.kind == StorageKind.WHATSAPP ||
+                        loaded.storage.kind == StorageKind.TELEGRAM -> {
+                        false to "$name: ${loaded.storage.label} original " +
+                            "is read-only here — delete it in " +
+                            loaded.storage.label
+                    }
+                    else -> {
+                        val trashId = ContactOperations.movePhonebookToTrash(
+                            db, reader, item.snapshot, "Deleted from T-Space"
+                        )
+                        if (trashId == -1L) {
+                            false to "$name: could not delete " +
+                                "${loaded.storage.label} original"
+                        } else {
+                            db.setTSpaceOriginalState(
+                                item.id, TSpaceOriginalState.DELETED
+                            )
+                            true to "Deleted original $name " +
+                                "(${loaded.storage.label}) to Trash"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun replaceTSpaceOriginalInternal(
+        item: TSpaceItem
+    ): Pair<Boolean, String> {
+        val snapshot = item.snapshot
+        val name = snapshot.name.ifBlank { snapshot.phone }
+        TSpaceLogic.replaceOriginalBlockReason(item)?.let { reason ->
+            return false to "$name: $reason"
+        }
+        return when (snapshot.kind) {
+            ContactKind.EXTRA -> {
+                val current = db.get(snapshot.extraId)
+                if (current == null) {
+                    db.setTSpaceOriginalState(item.id, TSpaceOriginalState.DELETED)
+                    false to "$name: original no longer exists"
+                } else {
+                    val due = db.lifeLimitForExtra(current.id)?.dueAt ?: 0L
+                    val backupId = db.insertTrash(
+                        TrashItem(
+                            snapshot = ContactSnapshot.fromExtra(
+                                current.copy(lifeLimitAt = due)
+                            ),
+                            autoDeleteAt = ContactOperations.autoDeleteAt(),
+                            reason = "Before T-Space replace"
+                        )
+                    )
+                    if (backupId == -1L) {
+                        false to "$name: could not snapshot original to " +
+                            "Trash — nothing changed"
+                    } else {
+                        db.update(snapshot.toExtraContact(newId = current.id))
+                        snapshot.tags.forEach { db.addTag(it) }
+                        syncExtraLifeLimit(current.id, snapshot)
+                        db.setTSpaceOriginalState(
+                            item.id, TSpaceOriginalState.REPLACED
+                        )
+                        true to "Replaced original $name · old copy in Trash"
+                    }
+                }
+            }
+            ContactKind.PHONEBOOK -> {
+                val loaded = reader.loadOne(snapshot.rawContactId)
+                when {
+                    loaded == null -> {
+                        db.setTSpaceOriginalState(
+                            item.id, TSpaceOriginalState.DELETED
+                        )
+                        false to "$name: original no longer exists"
+                    }
+                    loaded.storage.kind == StorageKind.WHATSAPP ||
+                        loaded.storage.kind == StorageKind.TELEGRAM -> {
+                        false to "$name: ${loaded.storage.label} original " +
+                            "is read-only here — edit it in " +
+                            loaded.storage.label
+                    }
+                    else -> {
+                        val current = ContactSnapshot.fromDevice(loaded).copy(
+                            tags = db.categoriesForRaw(loaded.rawContactId),
+                            lifeLimitAt = db.lifeLimitForRaw(
+                                loaded.rawContactId
+                            )?.dueAt ?: 0L
+                        )
+                        val backupId = db.insertTrash(
+                            TrashItem(
+                                snapshot = current,
+                                autoDeleteAt = ContactOperations.autoDeleteAt(),
+                                reason = "Before T-Space replace"
+                            )
+                        )
+                        if (backupId == -1L) {
+                            false to "$name: could not snapshot original " +
+                                "to Trash — nothing changed"
+                        } else {
+                            val result = reader.updateRawSnapshot(
+                                loaded.rawContactId, snapshot, loaded.storage
+                            )
+                            if (!result.success) {
+                                false to "$name: ${result.message}"
+                            } else {
+                                db.setPhonebookCategories(
+                                    loaded.rawContactId, snapshot.tags
+                                )
+                                snapshot.tags.forEach { db.addTag(it) }
+                                syncPhonebookLifeLimit(loaded, snapshot)
+                                db.setTSpaceOriginalState(
+                                    item.id, TSpaceOriginalState.REPLACED
+                                )
+                                true to "Replaced original $name " +
+                                    "(${loaded.storage.label}) · " +
+                                    "old copy in Trash"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Staged LifeLimit wins on Replace original: set it, or clear it. */
+    private fun syncExtraLifeLimit(extraId: Long, snapshot: ContactSnapshot) {
+        if (snapshot.lifeLimitAt > System.currentTimeMillis()) {
+            db.upsertLifeLimit(
+                LifeLimit(
+                    kind = ContactKind.EXTRA,
+                    extraId = extraId,
+                    name = snapshot.name,
+                    phone = snapshot.phone,
+                    storageKey = ContactStorage.EXTRA.key,
+                    storageLabel = "Extra",
+                    dueAt = snapshot.lifeLimitAt
+                )
+            )
+        } else {
+            db.deleteLifeLimitForExtra(extraId)
+        }
+    }
+
+    private fun syncPhonebookLifeLimit(
+        loaded: DeviceContact,
+        snapshot: ContactSnapshot
+    ) {
+        if (snapshot.lifeLimitAt > System.currentTimeMillis()) {
+            db.upsertLifeLimit(
+                LifeLimit(
+                    kind = ContactKind.PHONEBOOK,
+                    rawContactId = loaded.rawContactId,
+                    contactId = loaded.contactId,
+                    lookupKey = loaded.lookupKey.orEmpty(),
+                    name = snapshot.name,
+                    phone = snapshot.phone,
+                    accountType = loaded.accountType,
+                    accountName = loaded.accountName,
+                    storageKey = loaded.storage.key,
+                    storageLabel = loaded.storage.label,
+                    dueAt = snapshot.lifeLimitAt
+                )
+            )
+        } else {
+            db.deleteLifeLimitForRaw(loaded.rawContactId)
+        }
+    }
+
     /** Merges one duplicate group inside T-Space into its keeper item. */
     fun mergeTSpaceGroup(group: List<TSpaceItem>) {
         if (group.size < 2) return
@@ -1641,7 +2101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val ok = withContext(Dispatchers.IO) {
                 val keeper = TSpaceLogic.chooseKeeper(group)
                 db.mergeTSpaceGroup(
-                    keeper.id,
+                    keeper,
                     TSpaceLogic.mergedSnapshot(group),
                     group.map { it.id }
                 )
@@ -1658,9 +2118,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Merges every duplicate group currently in T-Space. */
+    /** Merges every duplicate group in the selected T-Space. */
     fun mergeAllTSpaceDuplicates(byName: Boolean) {
-        val groups = TSpaceLogic.duplicateGroups(_state.value.tSpace, byName)
+        val groups = TSpaceLogic.duplicateGroups(
+            currentTSpaceItems(_state.value), byName
+        )
         if (groups.isEmpty()) {
             say("No duplicates in T-Space")
             return
@@ -1673,7 +2135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 for (group in groups) {
                     val keeper = TSpaceLogic.chooseKeeper(group)
                     val ok = db.mergeTSpaceGroup(
-                        keeper.id,
+                        keeper,
                         TSpaceLogic.mergedSnapshot(group),
                         group.map { it.id }
                     )
@@ -2112,8 +2574,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun importToTSpace(
         contacts: List<ExtraContact>,
         skipDuplicates: Boolean,
-        extraCategories: List<String> = emptyList()
+        extraCategories: List<String> = emptyList(),
+        spaceId: Long = _state.value.selectedTSpaceId
     ) {
+        val spaceName = _state.value.tSpaces
+            .firstOrNull { it.id == spaceId }?.name
+            ?: selectedTSpace(_state.value)?.name ?: "T-Space"
         if (contacts.isEmpty()) {
             say("Nothing to import")
             return
@@ -2129,7 +2595,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 var skippedByNumber = 0
                 val toStage = if (skipDuplicates) {
-                    val stagedKeys = db.tSpaceItems()
+                    val stagedKeys = db.tSpaceItems(spaceId)
                         .flatMap { it.snapshot.phones }
                         .map { PhoneUtils.matchKey(it) }
                         .filter { it.isNotBlank() }
@@ -2148,6 +2614,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     snapshots
                 }
                 val (added, skippedExact) = db.insertTSpaceBatch(
+                    spaceId,
                     toStage,
                     skipExactDuplicates = skipDuplicates
                 )
@@ -2157,18 +2624,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshTSpace()
             refreshTags()
             say(
-                "Imported ${report.first} to T-Space" +
+                "Imported ${report.first} to \"$spaceName\"" +
                     if (report.second > 0) " · skipped ${report.second}" else ""
             )
         }
     }
 
-    /** Exports staged items (selected only, or all) as a backup file text. */
+    /** Exports staged items of the selected space as a backup file text. */
     fun exportTSpaceText(format: ExportFormat, selectedOnly: Boolean): String {
+        val current = currentTSpaceItems(_state.value)
         val items = if (selectedOnly) {
-            _state.value.tSpace.filter { it.id in _state.value.tSpaceSelection }
+            current.filter { it.id in _state.value.tSpaceSelection }
         } else {
-            _state.value.tSpace
+            current
         }
         val contacts = items.map { item ->
             val snapshot = item.snapshot
@@ -2198,12 +2666,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun tSpaceExportCount(selectedOnly: Boolean): Int =
-        if (selectedOnly) {
-            _state.value.tSpace.count { it.id in _state.value.tSpaceSelection }
+    fun tSpaceExportCount(selectedOnly: Boolean): Int {
+        val current = currentTSpaceItems(_state.value)
+        return if (selectedOnly) {
+            current.count { it.id in _state.value.tSpaceSelection }
         } else {
-            _state.value.tSpace.size
+            current.size
         }
+    }
 
     fun phonebookExportCount(storageKey: String?): Int =
         _state.value.device.count { storageKey == null || it.storage.key == storageKey }

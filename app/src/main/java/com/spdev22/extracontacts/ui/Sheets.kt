@@ -94,6 +94,7 @@ fun ExtraActionsSheet(
     onShare: () -> Unit,
     onSaveDefault: () -> Unit,
     onSaveTSpace: () -> Unit,
+    tSpaceSubtitle: String = "Staging copy · original stays",
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onLifeLimit: () -> Unit,
@@ -114,7 +115,7 @@ fun ExtraActionsSheet(
             SheetAction(AppIcons.Bookmark, "Save to $defaultLabel") { onSaveDefault(); onDismiss() }
             SheetAction(
                 AppIcons.Labs, "Save to T-Space",
-                subtitle = "Staging copy · original stays"
+                subtitle = tSpaceSubtitle
             ) { onSaveTSpace(); onDismiss() }
             SheetAction(AppIcons.Copy, "Copy to…") { onCopyTo() }
             SheetAction(AppIcons.Move, "Move to…") { onMoveTo() }
@@ -137,6 +138,7 @@ fun DeviceActionsSheet(
     onSms: () -> Unit,
     onSaveDefault: () -> Unit,
     onSaveTSpace: () -> Unit,
+    tSpaceSubtitle: String = "Staging copy · original stays",
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onLifeLimit: () -> Unit,
@@ -165,7 +167,7 @@ fun DeviceActionsSheet(
             SheetAction(AppIcons.Bookmark, "Save to $defaultLabel") { onSaveDefault(); onDismiss() }
             SheetAction(
                 AppIcons.Labs, "Save to T-Space",
-                subtitle = "Staging copy · original stays"
+                subtitle = tSpaceSubtitle
             ) { onSaveTSpace(); onDismiss() }
             SheetAction(AppIcons.Copy, "Copy to…") { onCopyTo() }
             SheetAction(AppIcons.Move, "Move to…") { onMoveTo() }
