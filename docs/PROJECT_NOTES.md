@@ -9,8 +9,8 @@ Everything a future session needs to keep working on this app. Read this first.
 | Repository | `sp-dev-22/extra-contacts` (public) |
 | Package / applicationId | `com.spdev22.extracontacts` |
 | App name | Extra Contacts |
-| Version | **0.2.1** (versionCode **5**) — Batch 1 done locally, awaiting CI/phone test |
-| Database | DB_VERSION **3** |
+| Version | **0.2.2** (versionCode **6**) — Batch 2 implemented locally 2026-12-16, awaiting CI/phone test |
+| Database | DB_VERSION **4** |
 | SDK | minSdk **26** · targetSdk **35** · compileSdk **35** |
 | Owner | Somdatt Prajapat (`sp-dev-22`) |
 | License | PolyForm Noncommercial 1.0.0 |
@@ -25,13 +25,13 @@ Everything a future session needs to keep working on this app. Read this first.
   replace it.** Changing keys forces uninstall/reinstall and can lose app data.
 - Never commit/print keystore or passwords.
 
-## Product shape (v0.2.1)
+## Product shape (v0.2.2)
 
 Exactly three bottom NavigationBar tabs:
 
 1. **Extra Contacts** — private isolated SQLite list.
 2. **Phonebook Contacts** — actual raw contacts/accounts from Android provider.
-3. **Labs** — Trash, LifeLimit, Advanced Storage, Settings.
+3. **Labs** — T-Space, Trash, LifeLimit, Advanced Storage, Settings.
 
 Compact UI rule: short labels (Recent, Phone, Gmail, All Categories, Search), fixed
 44dp filter blocks, label `weight(1f)` + one-line ellipsis, fixed badge/arrow,
@@ -51,6 +51,23 @@ Phonebook import/export. Birthday input auto-formats digits (`0512` → `05/12`)
 accepts `/`/`-`/`.` and optional year, stores only `MM-dd`, and shows inline
 errors without losing dialog data.
 
+Batch 2 (v0.2.2): Labs **T-Space (Temporary Space)** staging area. Save to
+T-Space from Extra/Phonebook action sheets and batch selection, or import a
+vCard/CSV/JSON file directly into T-Space. Staging is copy semantics: the
+original contact and its LifeLimit are never changed, staged items are
+never auto-deleted, and an exact content duplicate already staged is
+skipped/reported (same name/number with any different kept field is kept).
+T-Space has search, selection, remove/clear-all with confirm, export
+selected/all (vCard/CSV/JSON), duplicate preview by number/similar name
+with per-group and merge-all into one staged keeper (union of
+phones/emails/categories/notes, earliest LifeLimit), and Copy/Move out to a
+writable storage reusing the verified-insert path: Copy keeps the staged
+item, Move removes it only after verified destination success, duplicate
+primary numbers in the destination are skipped with the item kept,
+WhatsApp/Telegram are never destinations, SIM field-loss Move keeps a Trash
+backup, categories are assigned to the new raw id, and a future LifeLimit
+starts for the new copy on Move out only (not staging/import/Copy).
+
 ## Architecture
 
 | File | Responsibility |
@@ -58,17 +75,19 @@ errors without losing dialog data.
 | `MainActivity.kt` | Edge-to-edge activity, crash capture, notification open-tab/section extras. |
 | `data/Storage.kt` | `StorageKind`, actual `ContactStorage` account key/label/count, source-only WhatsApp/Telegram, keeper priority. |
 | `data/TrashLifeLimit.kt` | Snapshot JSON, Trash item, LifeLimit, duration/date math, fixed Trash retention. |
+| `data/TSpace.kt` | T-Space item + pure logic: content fingerprint/exact-duplicate staging, duplicate groups, keeper choice, field-union merge, search. |
 | `data/ExtraContact.kt` | Extra model, tags, birthday, transient `lifeLimitAt`. |
 | `data/DeviceContact.kt` | One raw Phonebook contact; computed storage/source/all phones/emails; app-local categories populated by ViewModel. |
-| `data/ContactDb.kt` | SQLite v3: Extra + shared categories + Phonebook categories + Trash + LifeLimit. Additive migration only. |
+| `data/ContactDb.kt` | SQLite v4: Extra + shared categories + Phonebook categories + Trash + LifeLimit + T-Space. Additive migration only. |
 | `data/Prefs.kt` | Theme, hidden storages, backup time, birthday reminders, default storage key. |
 | `util/DeviceContactsReader.kt` | Raw-contact read/write, actual storage discovery/counts, verified insert, raw-only delete, keeper field additions. |
 | `util/ContactOperations.kt` | Shared Trash/restore/LifeLimit-delete operations for UI and receiver. |
 | `util/Reminders.kt` | Channels, AlarmManager scheduling, LifeLimit/Trash notifications/actions, boot receiver. |
 | `util/ContactIO.kt` | vCard/CSV/JSON including `X-LIFELIMIT`, CSV `LifeLimit At`, JSON `lifeLimitAt`. |
-| `ui/AppViewModel.kt` | State, filters, transfer, advanced merge, import/export, Trash/LifeLimit actions. |
+| `ui/AppViewModel.kt` | State, filters, transfer, advanced merge, T-Space staging/transfer/merge/import/export, Trash/LifeLimit actions. |
 | `ui/AppRoot.kt` | Compact top bar, 3 bottom tabs, FAB by tab/default, selection bar, separate import/export, destination/LifeLimit dialogs. |
-| `ui/LabsTab.kt` | Trash, LifeLimit, Advanced Storage, Settings. |
+| `ui/LabsTab.kt` | Labs sections shell, Trash, LifeLimit, Advanced Storage, Settings. |
+| `ui/TSpaceSection.kt` | Labs T-Space list/search/selection, import/export sheet, Copy/Move-out confirm, duplicate preview/merge UI. |
 | `ui/StorageSheets.kt` | Storage selector/rows, unavailable placeholders, destination chooser/warnings. |
 | `ui/Sheets.kt` | Action sheets, storages sheet, separate import/export sheet. |
 | `ui/Dialogs.kt` | Extra/Phonebook add, Category Picker/assignment, smart Birthday field, LifeLimit picker/dialog, category manager, confirm. |
@@ -92,6 +111,23 @@ errors without losing dialog data.
 - Keeper priority: Extra > Gmail > Phone > SIM > Other > WhatsApp/Telegram,
   unless user picks keeper storage. Keeper failure deletes nothing.
 - Removed merge copies go to Trash. Partial failures are reported.
+
+## T-Space — staging, no auto-delete
+
+- Save to T-Space (action sheet + batch selection) and direct file import
+  stage full snapshots; originals and their LifeLimits are untouched.
+- Exact content fingerprint dedupe on staging (ids/source/number format
+  ignored); same name/number with different fields is always kept. Import
+  with Skip duplicates off stages everything for duplicate merging.
+- **No auto-delete, no expiry.** Remove/clear only by user action.
+- Copy out keeps the item; Move out removes it only after verified insert.
+  Destination duplicate primary number = skipped, item kept. SIM field-loss
+  Move writes a Trash backup before removing the item.
+- LifeLimit stays in the snapshot/export; it activates for the destination
+  copy on Move out only.
+- Category rename/delete also rewrites staged snapshots; staged-only
+  categories appear in the shared category list.
+- Merged keeper snapshot clears original row ids (it is a staged copy).
 
 ## Trash — fixed 30 days
 
@@ -121,7 +157,9 @@ errors without losing dialog data.
 ## Database migration
 
 DB v1 → v2 creates `trash` and `life_limits`; v2 → v3 creates
-`phonebook_categories(raw_contact_id, category)` only. Never drop/recreate
+`phonebook_categories(raw_contact_id, category)`; v3 → v4 creates
+`t_space(id, kind, name, phone, payload, fingerprint, staged_at)` plus a
+fingerprint index only. Never drop/recreate
 Extra contacts. Future migrations remain in-place ALTER/CREATE. Category
 rename/delete updates shared list + Extra tags + Phonebook assignments.
 Phonebook category carry: snapshot tags hold categories; Copy/Move/import/
@@ -149,14 +187,18 @@ old assignment can become orphaned and may need reassigning.
 - Stable signing still required before real-data reliance.
 - Phonebook categories are app-local, not Android system groups; other apps
   will not see them. External rawContactId changes can orphan assignments.
+- T-Space export does not carry the original source storage, and only the
+  first email exports (same as Extra/Phonebook export). Staging the exact
+  same content from two storages keeps one staged copy by design.
 
 ## Future list
 
 User's numbered list, 2026-12-16. Build in small batches, not all at once:
-Batch 1 = items 1 + 2 (**done locally in v0.2.1, awaiting CI/phone test**);
-Batch 2 = item 3 alone (parked); Batch 3 = item 4 alone (parked).
+Batch 1 = items 1 + 2 (**published in v0.2.1, phone test passed
+2026-12-16**); Batch 2 = item 3 alone (**implemented locally in v0.2.2,
+awaiting CI/phone test**); Batch 3 = item 4 alone (parked).
 
-1. **Category Picker** (Batch 1 done locally): clear **Create new** and **Already have** choices when
+1. **Category Picker** (Batch 1 published in v0.2.1): clear **Create new** and **Already have** choices when
    assigning categories/tags in **both Extra and Phonebook** contacts (scope
    confirmed by user). Existing Extra add/edit already shows selectable tag
    chips plus a new-tag field, but the two paths should be explicit and easy
@@ -166,11 +208,11 @@ Batch 2 = item 3 alone (parked); Batch 3 = item 4 alone (parked).
    Phonebook assignments stored app-locally by rawContactId first so Phone/SIM/
    Gmail all behave the same; Android system-group sync is a separate later
    decision because group support varies by account/OEM.
-2. **Birthday/DOB bug fix + auto `/` smart system** (Batch 1 done locally) (phone test, 2026-12-16):
+2. **Birthday/DOB bug fix + auto `/` smart system** (Batch 1 published in v0.2.1) (phone test, 2026-12-16):
    numeric keyboard does not show `/`, and `-` / `.` entry can block saving.
    Auto-format four typed digits as `DD/MM`, accept `/`, `-`, `.` and optional
    year when pasted/typed, normalize to stored `MM-dd`, and add parser tests.
-3. **T-Space (Temporary Space)** in Labs (parked, not built): while editing an Extra or Phonebook
+3. **T-Space (Temporary Space)** in Labs (Batch 2 implemented locally in v0.2.2): while editing an Extra or Phonebook
    contact, offer **Save to T-Space** (like delete goes to Trash). T-Space is a
    separate staging area where contacts can be collected, then copied/moved to
    a chosen storage or saved to the phone as a backup file. User felt its need
@@ -188,7 +230,8 @@ Batch 2 = item 3 alone (parked); Batch 3 = item 4 alone (parked).
 
 | Version | Date | Change |
 | --- | --- | --- |
-| 0.2.1 (5) | 2026-12-16 | Batch 1 local: shared Category Picker (Already have/Create new) for Extra + Phonebook, app-local Phonebook categories by rawContactId with search/filter/action-sheet assignment and Copy/Move/Merge/Trash/Restore/import/export carry, smart Birthday auto-slash input with inline errors, DB v3 additive migration. Awaiting CI/phone test. |
+| 0.2.2 (6) | 2026-12-16 | Batch 2 local: Labs T-Space staging (Save to T-Space from action sheets/batch, direct vCard/CSV/JSON import, search/selection/remove/clear, export selected/all, duplicate preview + merge inside T-Space, verified Copy/Move out with duplicate-skip and SIM Trash backup, no auto-delete), DB v4 additive migration. Awaiting CI/phone test. |
+| 0.2.1 (5) | 2026-12-16 | Batch 1 pre-release published: shared Category Picker (Already have/Create new) for Extra + Phonebook, app-local Phonebook categories by rawContactId with search/filter/action-sheet assignment and Copy/Move/Merge/Trash/Restore/import/export carry, smart Birthday auto-slash input with inline errors, DB v3 additive migration. Commit d7f0d22; CI #50 passed (36 tests, lint, APKs), tag workflow #51 passed; app-release.apk 1.28 MB, app-debug.apk 9.56 MB. Awaiting phone test. |
 | 0.2.0 (4) | 2026-12-16 | Three bottom tabs (Extra/Phonebook/Labs), compact fixed filters, actual storage model, default storage, verified Copy/Move, advanced cross-storage merge/transfer-all, separate import/export, LifeLimit notifications, Trash with fixed 30-day auto-delete and 3/2/1-day alerts, DB v2 additive migration. |
 | 0.1.2 (3) | 2026-12-16 | Observer-permission startup crash fix prepared locally. |
 | 0.1.1 (2) | 2026-12-16 | R8 debug-key-signed release, crash capture, deferred observer. |
