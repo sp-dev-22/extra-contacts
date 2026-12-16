@@ -641,6 +641,211 @@ class DeviceContactsReader(context: Context) {
         }
     }
 
+    /**
+     * Replaces the fields of one existing raw contact in place with
+     * [snapshot] (T-Space "Replace original"): name, phones, emails, note,
+     * birthday, organization and website rows are deleted and re-inserted
+     * for this raw id only, in one batch, then verified by reloading.
+     * WhatsApp/Telegram source-only accounts are refused honestly; SIM
+     * keeps only name + first number. Callers snapshot the old original
+     * to Trash first so a bad replace stays recoverable.
+     */
+    fun updateRawSnapshot(
+        rawContactId: Long,
+        snapshot: ContactSnapshot,
+        storage: com.spdev22.extracontacts.data.ContactStorage
+    ): PhonebookInsertResult {
+        if (rawContactId <= 0L) {
+            return PhonebookInsertResult(false, message = "No original contact")
+        }
+        if (storage.kind == StorageKind.WHATSAPP ||
+            storage.kind == StorageKind.TELEGRAM
+        ) {
+            return PhonebookInsertResult(
+                false,
+                message = "${storage.label} original is read-only here — " +
+                    "edit it in ${storage.label}"
+            )
+        }
+        val existing = loadOne(rawContactId)
+            ?: return PhonebookInsertResult(
+                false, message = "Original contact no longer exists"
+            )
+        val phones = snapshot.phones.map { it.trim() }
+            .filter { it.isNotEmpty() }.distinct()
+        if (snapshot.name.isBlank() && phones.isEmpty()) {
+            return PhonebookInsertResult(false, message = "Nothing to save")
+        }
+
+        return try {
+            val ops = ArrayList<ContentProviderOperation>()
+            fun deleteRows(mimeType: String, extraSelection: String = "", extraArg: String? = null) {
+                val selection = StringBuilder(
+                    "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND " +
+                        "${ContactsContract.Data.MIMETYPE} = ?"
+                )
+                val args = arrayListOf(rawContactId.toString(), mimeType)
+                if (extraSelection.isNotBlank() && extraArg != null) {
+                    selection.append(" AND ").append(extraSelection)
+                    args.add(extraArg)
+                }
+                ops.add(
+                    ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                        .withSelection(selection.toString(), args.toTypedArray())
+                        .build()
+                )
+            }
+            fun insertRow(mimeType: String, column: String, value: String) {
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                        .withValue(ContactsContract.Data.MIMETYPE, mimeType)
+                        .withValue(column, value)
+                        .build()
+                )
+            }
+
+            deleteRows(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+            deleteRows(ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE)
+            deleteRows(ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+            insertRow(
+                ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                snapshot.name.ifBlank { phones.firstOrNull().orEmpty() }
+            )
+            val phonesToWrite = if (storage.kind == StorageKind.SIM) {
+                phones.take(1)
+            } else {
+                phones
+            }
+            phonesToWrite.forEachIndexed { index, number ->
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
+                        )
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, number)
+                        .withValue(
+                            ContactsContract.CommonDataKinds.Phone.TYPE,
+                            if (index == 0) {
+                                ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                            } else {
+                                ContactsContract.CommonDataKinds.Phone.TYPE_OTHER
+                            }
+                        )
+                        .build()
+                )
+            }
+
+            if (storage.kind != StorageKind.SIM) {
+                deleteRows(ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+                for (email in snapshot.emails.filter { it.isNotBlank() }.distinct()) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Email.TYPE,
+                                ContactsContract.CommonDataKinds.Email.TYPE_HOME
+                            )
+                            .build()
+                    )
+                }
+                deleteRows(ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE)
+                val note = combinedNote(snapshot)
+                if (note.isNotBlank()) {
+                    insertRow(
+                        ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+                        ContactsContract.CommonDataKinds.Note.NOTE,
+                        note
+                    )
+                }
+                deleteRows(ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE)
+                if (snapshot.organization.isNotBlank()) {
+                    insertRow(
+                        ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+                        ContactsContract.CommonDataKinds.Organization.COMPANY,
+                        snapshot.organization
+                    )
+                }
+                deleteRows(ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE)
+                if (snapshot.website.isNotBlank()) {
+                    insertRow(
+                        ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE,
+                        ContactsContract.CommonDataKinds.Website.URL,
+                        snapshot.website
+                    )
+                }
+                // Only the birthday event is replaced; other events
+                // (anniversary etc.) on the raw contact stay untouched.
+                deleteRows(
+                    ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                    "${ContactsContract.CommonDataKinds.Event.TYPE} = ?",
+                    ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY.toString()
+                )
+                if (snapshot.birthday.isNotBlank()) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Event.START_DATE,
+                                "--" + snapshot.birthday
+                            )
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Event.TYPE,
+                                ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY
+                            )
+                            .build()
+                    )
+                }
+            }
+
+            context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+
+            val after = loadOne(rawContactId)
+                ?: return PhonebookInsertResult(
+                    false,
+                    message = "Replace could not be verified — " +
+                        "old copy is in Trash"
+                )
+            val primaryKey = PhoneUtils.matchKey(phones.firstOrNull().orEmpty())
+            val phoneOk = primaryKey.isBlank() ||
+                after.allPhones.any { PhoneUtils.matchKey(it) == primaryKey }
+            val expectedName = snapshot.name.trim()
+            val nameOk = expectedName.isBlank() ||
+                after.name.equals(expectedName, ignoreCase = true) ||
+                // SIM providers may truncate names; accept a prefix match.
+                (storage.kind == StorageKind.SIM &&
+                    expectedName.startsWith(after.name, ignoreCase = true) &&
+                    after.name.isNotBlank())
+            if (!phoneOk || !nameOk) {
+                return PhonebookInsertResult(
+                    false,
+                    message = "${storage.label} did not keep the replaced " +
+                        "fields — old copy is in Trash"
+                )
+            }
+            PhonebookInsertResult(true, rawContactId, "Replaced ${existing.name}")
+        } catch (t: Throwable) {
+            PhonebookInsertResult(
+                false,
+                message = (t.message?.take(120)
+                    ?: "Could not replace in ${storage.label}") +
+                    " — old copy is in Trash"
+            )
+        }
+    }
+
     /** Legacy convenience wrapper: add to local Phone storage. */
     fun addContact(
         name: String,
