@@ -179,6 +179,13 @@ object Birthday {
         val digitsBeforeCursor = input.substring(0, safeCursor).count { it.isDigit() }
         val formatted = formatTypedInput(input)
         if (digitsBeforeCursor == 0) return formatted to 0
+        // Keep the cursor after a trailing separator the user just typed,
+        // e.g. "05/" stays at position 3 instead of jumping before '/'.
+        if (safeCursor == input.length && formatted.endsWith('/') &&
+            input.lastOrNull() in listOf('/', '-', '.')
+        ) {
+            return formatted to formatted.length
+        }
         var seenDigits = 0
         for (index in formatted.indices) {
             if (formatted[index].isDigit()) {
