@@ -12,7 +12,8 @@ import com.spdev22.extracontacts.util.PhoneUtils
  * plus the user's tag list. It lives entirely inside the app's sandbox —
  * nothing is ever synced.
  *
- * DB_VERSION 2 adds Trash snapshots and LifeLimit reminders. Upgrades are
+ * DB_VERSION 2 adds Trash snapshots and LifeLimit reminders. DB_VERSION 3
+ * adds app-local Phonebook categories keyed by rawContactId. Upgrades are
  * in-place CREATE/ALTER operations only — existing Extra data is never dropped.
  */
 class ContactDb(context: Context) :
@@ -36,11 +37,13 @@ class ContactDb(context: Context) :
             """.trimIndent()
         )
         ensureV2Tables(db)
+        ensureV3Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 -> v2 is additive only. Never drop or recreate the contacts table.
+        // v1 -> v2 -> v3 is additive only. Never drop or recreate contacts.
         ensureV2Tables(db)
+        ensureV3Tables(db)
     }
 
     private fun ensureV2Tables(db: SQLiteDatabase) {
@@ -79,6 +82,22 @@ class ContactDb(context: Context) :
                 $COL_CREATED INTEGER NOT NULL
             )
             """.trimIndent()
+        )
+    }
+
+    private fun ensureV3Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $PHONEBOOK_CATEGORIES_TABLE (
+                $COL_RAW_CONTACT_ID INTEGER NOT NULL,
+                $COL_CATEGORY TEXT NOT NULL COLLATE NOCASE,
+                PRIMARY KEY ($COL_RAW_CONTACT_ID, $COL_CATEGORY)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_phonebook_categories_category " +
+                "ON $PHONEBOOK_CATEGORIES_TABLE ($COL_CATEGORY COLLATE NOCASE)"
         )
     }
 
@@ -340,6 +359,7 @@ class ContactDb(context: Context) :
                 TABLE, null, values, SQLiteDatabase.CONFLICT_ABORT
             )
             if (restoredId != -1L) {
+                contact.tags.forEach { addTagInternal(db, it) }
                 db.delete(TRASH_TABLE, "$COL_ID = ?", arrayOf(item.id.toString()))
                 if (item.snapshot.lifeLimitAt > System.currentTimeMillis()) {
                     insertLifeLimitInternal(
@@ -498,37 +518,144 @@ class ContactDb(context: Context) :
         createdAt = optLong(COL_CREATED)
     )
 
-    // ---- tags ------------------------------------------------------------
+    // ---- tags / shared categories --------------------------------------
 
-    fun allTags(): List<String> {
-        val out = ArrayList<String>()
-        readableDatabase.query(
+    /**
+     * One shared category list for Extra and Phonebook. Master rows keep their
+     * spelling first; assignment-only names (for example from an older import)
+     * are included too so the picker never hides a category already in use.
+     */
+    private fun masterTags(db: SQLiteDatabase = readableDatabase): List<String> {
+        val master = ArrayList<String>()
+        db.query(
             TAGS_TABLE, arrayOf(COL_TAG_NAME), null, null, null, null,
             "$COL_TAG_NAME COLLATE NOCASE ASC"
         ).use { c ->
-            while (c.moveToNext()) out.add(c.getString(0))
+            while (c.moveToNext()) master.add(c.getString(0))
         }
-        return out
+        return master
+    }
+
+    fun allTags(): List<String> {
+        val master = masterTags()
+        val assigned = ArrayList<String>()
+        readableDatabase.query(
+            TABLE, arrayOf(COL_TAGS), null, null, null, null, null
+        ).use { c ->
+            while (c.moveToNext()) assigned.addAll(Tags.parse(c.getString(0)))
+        }
+        assigned.addAll(phonebookCategories().values.flatten())
+        return Tags.sharedList(master, assigned)
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
 
     /**
-     * Adds a tag. Case-insensitive: if "family" already exists, adding
-     * "Family" does nothing instead of creating a second, twin tag.
+     * Adds a category and returns its canonical shared spelling.
+     * Case-insensitive: if "Family" already exists, adding "family" returns
+     * "Family" instead of creating a second, twin category.
      */
-    fun addTag(name: String) {
+    fun addTag(name: String): String {
+        val canonical = Tags.canonical(name, allTags())
+        if (canonical.isEmpty()) return ""
+        addTagInternal(writableDatabase, canonical)
+        return canonical
+    }
+
+    private fun addTagInternal(db: SQLiteDatabase, name: String): String {
         val clean = Tags.clean(name)
-        if (clean.isEmpty()) return
-        if (allTags().any { Tags.same(it, clean) }) return
-        val values = ContentValues().apply { put(COL_TAG_NAME, clean) }
-        writableDatabase.insertWithOnConflict(
+        if (clean.isEmpty()) return ""
+        val canonical = Tags.canonical(clean, masterTags(db))
+        val values = ContentValues().apply { put(COL_TAG_NAME, canonical) }
+        db.insertWithOnConflict(
             TAGS_TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE
+        )
+        return canonical
+    }
+
+    /** App-local Phonebook categories, grouped by rawContactId. */
+    fun phonebookCategories(): Map<Long, List<String>> {
+        val out = LinkedHashMap<Long, MutableList<String>>()
+        readableDatabase.query(
+            PHONEBOOK_CATEGORIES_TABLE,
+            arrayOf(COL_RAW_CONTACT_ID, COL_CATEGORY),
+            null, null, null, null,
+            "$COL_RAW_CONTACT_ID ASC, $COL_CATEGORY COLLATE NOCASE ASC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rawId = c.getLong(0)
+                val category = Tags.clean(c.getString(1).orEmpty())
+                if (rawId > 0L && category.isNotEmpty()) {
+                    out.getOrPut(rawId) { ArrayList() }.add(category)
+                }
+            }
+        }
+        return out.mapValues { (_, categories) -> Tags.sharedList(categories) }
+    }
+
+    fun categoriesForRaw(rawContactId: Long): List<String> =
+        if (rawContactId <= 0L) emptyList()
+        else phonebookCategories()[rawContactId].orEmpty()
+
+    /**
+     * Replaces categories for one Phonebook raw contact. Names are canonicalised
+     * against the shared list and added to it, so Phone/SIM/Gmail copies use
+     * exactly the same categories as Extra contacts.
+     */
+    fun setPhonebookCategories(rawContactId: Long, categories: List<String>) {
+        if (rawContactId <= 0L) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // Master-list canonicalisation is enough here and avoids scanning
+            // every contact during bulk import/transfer.
+            val master = masterTags(db)
+            val canonical = Tags.sharedList(
+                categories.map { Tags.canonical(it, master) }
+            )
+            canonical.forEach { addTagInternal(db, it) }
+            db.delete(
+                PHONEBOOK_CATEGORIES_TABLE,
+                "$COL_RAW_CONTACT_ID = ?",
+                arrayOf(rawContactId.toString())
+            )
+            for (category in canonical) {
+                val values = ContentValues().apply {
+                    put(COL_RAW_CONTACT_ID, rawContactId)
+                    put(COL_CATEGORY, category)
+                }
+                db.insertWithOnConflict(
+                    PHONEBOOK_CATEGORIES_TABLE, null, values,
+                    SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Merges categories into a Phonebook raw contact without removing others. */
+    fun addPhonebookCategories(rawContactId: Long, categories: List<String>) {
+        if (rawContactId <= 0L || categories.isEmpty()) return
+        setPhonebookCategories(
+            rawContactId,
+            Tags.sharedList(categoriesForRaw(rawContactId), categories)
+        )
+    }
+
+    fun deletePhonebookCategories(rawContactId: Long) {
+        if (rawContactId <= 0L) return
+        writableDatabase.delete(
+            PHONEBOOK_CATEGORIES_TABLE,
+            "$COL_RAW_CONTACT_ID = ?",
+            arrayOf(rawContactId.toString())
         )
     }
 
     /**
-     * Renames a tag everywhere: the master list and every contact carrying it
-     * (matched case-insensitively). Returns false when the new name is blank,
-     * already exists as a different tag, or the old tag does not exist.
+     * Renames a category everywhere: shared list, Extra contacts and Phonebook
+     * assignments (matched case-insensitively). Returns false when the new
+     * name is blank, already exists as a different category, or old is absent.
      */
     fun renameTag(oldName: String, newName: String): Boolean {
         val cleanNew = Tags.clean(newName)
@@ -540,21 +667,40 @@ class ContactDb(context: Context) :
         db.beginTransaction()
         try {
             db.delete(TAGS_TABLE, "$COL_TAG_NAME = ? COLLATE NOCASE", arrayOf(oldName))
-            val values = ContentValues().apply { put(COL_TAG_NAME, cleanNew) }
-            db.insertWithOnConflict(
-                TAGS_TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE
-            )
+            addTagInternal(db, cleanNew)
+
+            val extraUpdates = ArrayList<Pair<Long, String>>()
             db.query(TABLE, arrayOf(COL_ID, COL_TAGS), null, null, null, null, null).use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
                     val tags = Tags.parse(c.getString(1))
                     if (tags.any { Tags.same(it, oldName) }) {
                         val updated = tags.map { if (Tags.same(it, oldName)) cleanNew else it }
-                        val v = ContentValues().apply { put(COL_TAGS, Tags.join(updated)) }
-                        db.update(TABLE, v, "$COL_ID = ?", arrayOf(id.toString()))
+                        extraUpdates.add(id to Tags.join(updated))
                     }
                 }
             }
+            for ((id, joined) in extraUpdates) {
+                val v = ContentValues().apply { put(COL_TAGS, joined) }
+                db.update(TABLE, v, "$COL_ID = ?", arrayOf(id.toString()))
+            }
+
+            // Avoid a primary-key clash if a raw contact somehow has both
+            // spellings, then rename the remaining assignments.
+            db.execSQL(
+                "DELETE FROM $PHONEBOOK_CATEGORIES_TABLE " +
+                    "WHERE $COL_CATEGORY = ? COLLATE NOCASE AND $COL_RAW_CONTACT_ID IN " +
+                    "(SELECT $COL_RAW_CONTACT_ID FROM $PHONEBOOK_CATEGORIES_TABLE " +
+                    "WHERE $COL_CATEGORY = ? COLLATE NOCASE)",
+                arrayOf(oldName, cleanNew)
+            )
+            val phonebookValues = ContentValues().apply { put(COL_CATEGORY, cleanNew) }
+            db.update(
+                PHONEBOOK_CATEGORIES_TABLE,
+                phonebookValues,
+                "$COL_CATEGORY = ? COLLATE NOCASE",
+                arrayOf(oldName)
+            )
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -562,12 +708,17 @@ class ContactDb(context: Context) :
         return true
     }
 
-    /** Removes a tag from the master list and from every contact carrying it. */
+    /** Removes a category from the shared list and every Extra/Phonebook contact. */
     fun deleteTag(name: String) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             db.delete(TAGS_TABLE, "$COL_TAG_NAME = ? COLLATE NOCASE", arrayOf(name))
+            db.delete(
+                PHONEBOOK_CATEGORIES_TABLE,
+                "$COL_CATEGORY = ? COLLATE NOCASE",
+                arrayOf(name)
+            )
             val updates = ArrayList<Pair<Long, String>>()
             db.query(TABLE, arrayOf(COL_ID, COL_TAGS), null, null, null, null, null).use { c ->
                 while (c.moveToNext()) {
@@ -625,11 +776,12 @@ class ContactDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "extra_contacts.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE = "extra_contacts"
         private const val TAGS_TABLE = "tags"
         private const val TRASH_TABLE = "trash"
         private const val LIFE_TABLE = "life_limits"
+        private const val PHONEBOOK_CATEGORIES_TABLE = "phonebook_categories"
         private const val COL_ID = "_id"
         private const val COL_NAME = "name"
         private const val COL_PHONE = "phone"
@@ -656,5 +808,6 @@ class ContactDb(context: Context) :
         private const val COL_STORAGE_KEY = "storage_key"
         private const val COL_STORAGE_LABEL = "storage_label"
         private const val COL_DUE_AT = "due_at"
+        private const val COL_CATEGORY = "category"
     }
 }

@@ -40,18 +40,159 @@ object Birthday {
         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
     )
 
-    /** "05/12" (DD/MM) -> "12-05" (MM-dd), or null when invalid / blank. */
+    /**
+     * Parses a typed/pasted birthday into stored "MM-dd".
+     *
+     * Accepted: `0512`, `05/12`, `5-12`, `5.12`, the same with an optional
+     * four-digit year (`05/12/2026`), eight digits (`05122026`), and ISO
+     * `2026-12-05` when pasted. Blank returns "" (birthday is optional);
+     * invalid/incomplete input returns null. The year is validated (including
+     * leap day) but never stored.
+     */
     fun parseInput(input: String): String? {
-        val t = input.trim()
+        val t = input.trim().replace(" ", "")
         if (t.isEmpty()) return ""
-        val parts = t.split('/', '-', '.')
-        if (parts.size != 2) return null
-        val day = parts[0].toIntOrNull() ?: return null
-        val month = parts[1].toIntOrNull() ?: return null
+
+        val parsed: Triple<Int, Int, Int?> = if (t.all { it.isDigit() }) {
+            when (t.length) {
+                4 -> Triple(
+                    t.substring(0, 2).toInt(),
+                    t.substring(2, 4).toInt(),
+                    null
+                )
+                8 -> Triple(
+                    t.substring(0, 2).toInt(),
+                    t.substring(2, 4).toInt(),
+                    t.substring(4, 8).toInt()
+                )
+                else -> return null
+            }
+        } else {
+            if (t.any { !it.isDigit() && it != '/' && it != '-' && it != '.' }) return null
+            val parts = t.split('/', '-', '.')
+            if (parts.size !in 2..3 || parts.any { it.isEmpty() || !it.all { ch -> ch.isDigit() } }) {
+                return null
+            }
+            when {
+                // Pasted ISO date: YYYY-MM-DD (also YYYY/MM/DD, YYYY.MM.DD).
+                parts.size == 3 && parts[0].length == 4 &&
+                    parts[1].length in 1..2 && parts[2].length in 1..2 -> Triple(
+                    parts[2].toInt(),
+                    parts[1].toInt(),
+                    parts[0].toInt()
+                )
+                parts[0].length in 1..2 && parts[1].length in 1..2 &&
+                    (parts.size == 2 || parts[2].length == 4) -> Triple(
+                    parts[0].toInt(),
+                    parts[1].toInt(),
+                    if (parts.size == 3) parts[2].toInt() else null
+                )
+                else -> return null
+            }
+        }
+
+        val (day, month, year) = parsed
+        if (year != null && year !in 1..9999) return null
         if (month !in 1..12) return null
-        if (day !in 1..MONTH_DAYS[month - 1]) return null
+        val maxDay = if (month == 2 && year != null && !isLeapYear(year)) {
+            28
+        } else {
+            MONTH_DAYS[month - 1]
+        }
+        if (day !in 1..maxDay) return null
         return "%02d-%02d".format(month, day)
     }
+
+    /** Clear inline error for the birthday field, or null when blank/valid. */
+    fun validationError(input: String): String? {
+        val t = input.trim()
+        if (t.isEmpty() || parseInput(t) != null) return null
+        val digits = t.filter { it.isDigit() }
+        val looksIncomplete = t.all { it.isDigit() || it == '/' || it == '-' || it == '.' } &&
+            digits.length < 4
+        return if (looksIncomplete) {
+            "Type DDMM, e.g. 0512"
+        } else {
+            "Enter a real date as DD/MM, e.g. 05/12"
+        }
+    }
+
+    /**
+     * Formats digits while typing so the numeric keyboard never needs `/`:
+     * `0 -> 0`, `05 -> 05`, `051 -> 05/1`, `0512 -> 05/12`, then an optional
+     * year continues as `05/12/2026`. Separators typed/pasted (`-`, `.`, `/`)
+     * are normalised to `/`; a trailing separator is preserved so backspace
+     * behaves normally instead of fighting the formatter.
+     */
+    fun formatTypedInput(input: String): String {
+        val raw = input.trim().replace(" ", "")
+        if (raw.isEmpty()) return ""
+        if (raw.any { !it.isDigit() && it != '/' && it != '-' && it != '.' }) {
+            return raw.take(10)
+        }
+
+        val hasSeparator = raw.any { it == '/' || it == '-' || it == '.' }
+        if (!hasSeparator) {
+            val digits = raw.take(8)
+            return when {
+                digits.length <= 2 -> digits
+                digits.length <= 4 -> digits.substring(0, 2) + "/" + digits.substring(2)
+                else -> digits.substring(0, 2) + "/" + digits.substring(2, 4) +
+                    "/" + digits.substring(4)
+            }
+        }
+
+        val trailingSeparator = raw.last() == '/' || raw.last() == '-' || raw.last() == '.'
+        val parts = raw.split('/', '-', '.').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return ""
+
+        // Keep a pasted ISO date readable; parseInput understands it.
+        if (parts.size == 3 && parts[0].length == 4) {
+            return parts.joinToString("/") { part ->
+                if (part.length == 1) "0$part" else part.take(4)
+            }.take(10)
+        }
+
+        val day = parts[0].take(2)
+        val month = parts.getOrNull(1)?.take(2).orEmpty()
+        val year = parts.getOrNull(2)?.take(4).orEmpty()
+        val out = StringBuilder()
+        out.append(if (parts.size > 1 && day.length == 1) "0$day" else day)
+        if (parts.size > 1 || trailingSeparator) {
+            out.append('/')
+            out.append(if (parts.size > 2 && month.length == 1) "0$month" else month)
+        }
+        if (parts.size > 2 || (trailingSeparator && parts.size == 2)) {
+            out.append('/')
+            out.append(year)
+        }
+        return out.toString().take(10)
+    }
+
+    /**
+     * [formatTypedInput] plus a mapped cursor position. The cursor follows the
+     * same count of digits it was after, so inserting/deleting in the middle
+     * does not make it jump to the end.
+     */
+    fun formatTypedInput(input: String, cursor: Int): Pair<String, Int> {
+        val safeCursor = cursor.coerceIn(0, input.length)
+        val digitsBeforeCursor = input.substring(0, safeCursor).count { it.isDigit() }
+        val formatted = formatTypedInput(input)
+        if (digitsBeforeCursor == 0) return formatted to 0
+        var seenDigits = 0
+        for (index in formatted.indices) {
+            if (formatted[index].isDigit()) {
+                seenDigits++
+                if (seenDigits == digitsBeforeCursor) {
+                    return formatted to (index + 1)
+                }
+            }
+        }
+        return formatted to formatted.length
+    }
+
+    private fun isLeapYear(year: Int): Boolean =
+        year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 
     /** "12-05" (MM-dd) -> "05 Dec" for display. Returns "" for blank input. */
     fun display(stored: String): String {
@@ -122,4 +263,37 @@ object Tags {
 
     /** Canonical form used when comparing two tag names. */
     fun same(a: String, b: String): Boolean = a.trim().lowercase() == b.trim().lowercase()
+
+    /**
+     * Existing spelling for [name] from the shared category list, or the
+     * cleaned new name when it does not exist yet. This is what makes
+     * "Create new: family" select existing "Family" instead of duplicating it.
+     */
+    fun canonical(name: String, existing: List<String>): String {
+        val cleanName = clean(name)
+        if (cleanName.isEmpty()) return ""
+        return existing.firstOrNull { same(it, cleanName) }?.let { clean(it) } ?: cleanName
+    }
+
+    /** Shared, duplicate-safe category list preserving first spelling/order. */
+    fun sharedList(vararg groups: List<String>): List<String> =
+        dedupe(groups.flatMap { it }.map { clean(it) }.filter { it.isNotEmpty() })
+
+    /** Adds [name] to a selection using the shared list's canonical spelling. */
+    fun select(
+        selected: List<String>,
+        name: String,
+        existing: List<String>
+    ): List<String> {
+        val canonical = canonical(name, existing + selected)
+        if (canonical.isEmpty()) return dedupe(selected.map { clean(it) }.filter { it.isNotEmpty() })
+        return dedupe(
+            (selected.map { canonical(it, existing) } + canonical)
+                .filter { it.isNotEmpty() }
+        )
+    }
+
+    /** Removes [name] from a selection, case-insensitively. */
+    fun deselect(selected: List<String>, name: String): List<String> =
+        dedupe(selected.map { clean(it) }.filter { it.isNotEmpty() && !same(it, name) })
 }

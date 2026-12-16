@@ -107,6 +107,7 @@ data class ContactSnapshot(
                 emails = contact.emails.ifEmpty {
                     listOf(contact.email).filter { it.isNotBlank() }
                 },
+                tags = contact.categories,
                 notes = contact.notes,
                 birthday = contact.birthday,
                 accountType = contact.accountType,

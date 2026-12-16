@@ -22,6 +22,11 @@ data class DeviceContact(
     val birthday: String = "",
     val organization: String = "",
     val website: String = "",
+    /**
+     * App-local categories for this rawContactId, populated by the ViewModel
+     * from the shared category list. They are not Android system groups.
+     */
+    val categories: List<String> = emptyList(),
     /** Active LifeLimit due time, populated by the ViewModel. 0 = none. */
     val lifeLimitAt: Long = 0L
 ) {
