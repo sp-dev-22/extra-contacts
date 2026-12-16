@@ -30,8 +30,17 @@ object ContactOperations {
     ): Long {
         if (snapshot.rawContactId <= 0L) return -1L
         val current = reader.snapshot(snapshot.rawContactId) ?: snapshot
-        val withLife = if (current.lifeLimitAt > 0L) current else current.copy(
-            lifeLimitAt = db.lifeLimitForRaw(current.rawContactId)?.dueAt ?: 0L
+        // Reader snapshots do not know app-local categories; carry them into
+        // Trash explicitly so restore can reassign them to the new raw id.
+        val categories = com.spdev22.extracontacts.data.Tags.sharedList(
+            snapshot.tags,
+            current.tags,
+            db.categoriesForRaw(current.rawContactId)
+        )
+        val withLife = current.copy(
+            tags = categories,
+            lifeLimitAt = if (current.lifeLimitAt > 0L) current.lifeLimitAt
+            else db.lifeLimitForRaw(current.rawContactId)?.dueAt ?: 0L
         )
         val trashId = db.insertTrash(
             TrashItem(
@@ -46,6 +55,7 @@ object ContactOperations {
             return -1L
         }
         db.deleteLifeLimitForRaw(withLife.rawContactId)
+        db.deletePhonebookCategories(withLife.rawContactId)
         return trashId
     }
 
@@ -83,6 +93,8 @@ object ContactOperations {
                     )
                 }
                 db.deleteTrash(item.id)
+                // Raw id changes on restore; categories follow via snapshot.
+                db.setPhonebookCategories(inserted.rawContactId, snapshot.tags)
                 if (snapshot.lifeLimitAt > System.currentTimeMillis()) {
                     val loaded = reader.loadOne(inserted.rawContactId)
                     db.upsertLifeLimit(
