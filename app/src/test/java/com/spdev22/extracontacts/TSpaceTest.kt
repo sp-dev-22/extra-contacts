@@ -4,6 +4,8 @@ import com.spdev22.extracontacts.data.ContactKind
 import com.spdev22.extracontacts.data.ContactSnapshot
 import com.spdev22.extracontacts.data.TSpaceItem
 import com.spdev22.extracontacts.data.TSpaceLogic
+import com.spdev22.extracontacts.data.TSpaceOriginalState
+import com.spdev22.extracontacts.data.TSpaceSpace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,8 +49,21 @@ class TSpaceTest {
         lifeLimitAt = lifeLimitAt
     )
 
-    private fun item(id: Long, snapshot: ContactSnapshot, stagedAt: Long = id) =
-        TSpaceItem(id = id, snapshot = snapshot, stagedAt = stagedAt)
+    private fun item(
+        id: Long,
+        snapshot: ContactSnapshot,
+        stagedAt: Long = id,
+        spaceId: Long = 1L,
+        securedAt: Long = 0L,
+        originalState: TSpaceOriginalState = TSpaceOriginalState.NONE
+    ) = TSpaceItem(
+        id = id,
+        snapshot = snapshot,
+        stagedAt = stagedAt,
+        spaceId = spaceId,
+        securedAt = securedAt,
+        originalState = originalState
+    )
 
     @Test
     fun `fingerprint ignores ids source and number format`() {
@@ -211,5 +226,246 @@ class TSpaceTest {
         assertTrue(TSpaceLogic.matchesQuery(staged, "phone"))
         assertTrue(TSpaceLogic.matchesQuery(staged, ""))
         assertFalse(TSpaceLogic.matchesQuery(staged, "priya"))
+    }
+
+    @Test
+    fun `space names are cleaned and case-insensitively unique`() {
+        val spaces = listOf(
+            TSpaceSpace(id = 1L, name = "Main", itemCount = 3),
+            TSpaceSpace(id = 2L, name = "Old files", itemCount = 0)
+        )
+        assertEquals("Old files", TSpaceLogic.cleanSpaceName("  Old   files  "))
+        assertEquals(
+            "Enter a space name",
+            TSpaceLogic.spaceNameError("   ", spaces)
+        )
+        assertEquals(
+            "\"Main\" already exists",
+            TSpaceLogic.spaceNameError(" main ", spaces)
+        )
+        assertEquals(
+            "\"Old files\" already exists",
+            TSpaceLogic.spaceNameError("OLD FILES", spaces, excludeSpaceId = 1L)
+        )
+        // Renaming a space to its own name (any casing) is allowed.
+        assertEquals(null, TSpaceLogic.spaceNameError("MAIN", spaces, excludeSpaceId = 1L))
+        assertEquals(null, TSpaceLogic.spaceNameError("To check", spaces))
+        assertTrue(
+            TSpaceLogic.cleanSpaceName("x".repeat(80)).length <=
+                TSpaceLogic.MAX_SPACE_NAME_LENGTH
+        )
+    }
+
+    @Test
+    fun `edited snapshot cleans fields and keeps provenance`() {
+        val original = snapshot(
+            tags = listOf("Family"),
+            notes = "Old note",
+            kind = ContactKind.PHONEBOOK,
+            storageKey = "account::",
+            storageLabel = "Phone",
+            rawContactId = 42L,
+            createdAt = 5_000L
+        )
+        val edited = TSpaceLogic.editedSnapshot(
+            original = original,
+            name = "  Rahul Sharma ",
+            phones = listOf("+91 98765 43210", "09876543210", "+919123456780", " "),
+            emails = listOf(" Rahul@Example.com ", "rahul@example.com", ""),
+            tags = listOf("family", "Work", "work"),
+            notes = "  New note ",
+            birthday = "12-05",
+            organization = " Acme ",
+            website = " https://example.com ",
+            pinned = true,
+            lifeLimitAt = 9_000L
+        )
+        assertEquals("Rahul Sharma", edited.name)
+        assertEquals(2, edited.phones.size)
+        assertEquals(listOf("Rahul@Example.com"), edited.emails)
+        assertEquals(setOf("family", "Work"), edited.tags.toSet())
+        assertEquals("New note", edited.notes)
+        assertEquals("12-05", edited.birthday)
+        assertEquals("Acme", edited.organization)
+        assertEquals("https://example.com", edited.website)
+        assertTrue(edited.pinned)
+        assertEquals(9_000L, edited.lifeLimitAt)
+        // Provenance preserved; editing the copy never rewrites the original.
+        assertEquals(ContactKind.PHONEBOOK, edited.kind)
+        assertEquals("Phone", edited.storageLabel)
+        assertEquals(42L, edited.rawContactId)
+        assertEquals(5_000L, edited.createdAt)
+        assertEquals("Rahul Kumar", original.name)
+        // Fingerprint follows the edit, so dedupe sees the new content.
+        assertFalse(
+            TSpaceLogic.fingerprint(original) == TSpaceLogic.fingerprint(edited)
+        )
+    }
+
+    @Test
+    fun `edit creating exact duplicate is detectable and both can be kept`() {
+        val first = item(1, snapshot(name = "Rahul"))
+        val second = item(
+            2,
+            snapshot(name = "Rahul Old", phones = listOf("+919111111111"))
+        )
+        val editedSecond = TSpaceLogic.editedSnapshot(
+            original = second.snapshot,
+            name = "Rahul",
+            phones = listOf("+919876543210"),
+            emails = emptyList(),
+            tags = emptyList(),
+            notes = "",
+            birthday = "",
+            organization = "",
+            website = "",
+            pinned = false,
+            lifeLimitAt = 0L
+        )
+        val duplicate = TSpaceLogic.exactDuplicateOf(
+            editedSecond,
+            listOf(first, second),
+            excludeItemId = second.id
+        )
+        assertEquals(1L, duplicate?.id)
+        // No false positive against itself or a genuinely different contact.
+        assertEquals(
+            null,
+            TSpaceLogic.exactDuplicateOf(
+                first.snapshot, listOf(first), excludeItemId = first.id
+            )
+        )
+    }
+
+    @Test
+    fun `transfer partition is per destination space`() {
+        val rahul = item(1, snapshot(), spaceId = 1L)
+        val priya = item(
+            2,
+            snapshot(name = "Priya", phones = listOf("+919123456780")),
+            spaceId = 1L
+        )
+        val rahulAgain = item(3, snapshot(extraId = 99L), spaceId = 1L)
+        // Destination space already holds Rahul: he is skipped there, but
+        // the same contact may still be staged in a different space.
+        val destinationPrints = setOf(TSpaceLogic.fingerprint(snapshot()))
+        val (movable, skipped) = TSpaceLogic.partitionTransfer(
+            destinationPrints,
+            listOf(rahul, priya, rahulAgain)
+        )
+        assertEquals(listOf(2L), movable.map { it.id })
+        assertEquals(2, skipped)
+        val (allMovable, noneSkipped) = TSpaceLogic.partitionTransfer(
+            emptySet(),
+            listOf(rahul, priya)
+        )
+        assertEquals(listOf(1L, 2L), allMovable.map { it.id })
+        assertEquals(0, noneSkipped)
+        // Edited content searches by its new name/category.
+        val edited = TSpaceLogic.editedSnapshot(
+            original = rahul.snapshot,
+            name = "Rahul Sharma",
+            phones = rahul.snapshot.phones,
+            emails = emptyList(),
+            tags = listOf("College"),
+            notes = "",
+            birthday = "",
+            organization = "",
+            website = "",
+            pinned = false,
+            lifeLimitAt = 0L
+        )
+        assertTrue(TSpaceLogic.matchesQuery(edited, "sharma"))
+        assertTrue(TSpaceLogic.matchesQuery(edited, "college"))
+    }
+
+    @Test
+    fun `delete original is gated on secured known original`() {
+        val extra = item(1, snapshot(extraId = 7L))
+        val phonebook = item(
+            2,
+            snapshot(
+                kind = ContactKind.PHONEBOOK,
+                storageKey = "phone",
+                storageLabel = "Phone",
+                rawContactId = 42L
+            )
+        )
+        val imported = item(
+            3,
+            snapshot(
+                storageKey = TSpaceLogic.IMPORT_STORAGE_KEY,
+                storageLabel = TSpaceLogic.IMPORT_STORAGE_LABEL
+            ),
+            securedAt = 5_000L
+        )
+        assertTrue(TSpaceLogic.hasOriginal(extra))
+        assertTrue(TSpaceLogic.hasOriginal(phonebook))
+        assertFalse(TSpaceLogic.hasOriginal(imported))
+
+        // Not secured yet: locked with a clear reason, even with original.
+        assertFalse(extra.isSecured)
+        assertFalse(TSpaceLogic.canDeleteOriginal(extra))
+        assertEquals(
+            "Save or copy out first",
+            TSpaceLogic.deleteOriginalBlockReason(extra)
+        )
+        // Imported copy has nothing to delete, secured or not.
+        assertFalse(TSpaceLogic.canDeleteOriginal(imported))
+        assertEquals(
+            "No original",
+            TSpaceLogic.deleteOriginalBlockReason(imported)
+        )
+
+        // Exported/copied out: unlocked for both kinds.
+        val securedExtra = extra.copy(securedAt = 5_000L)
+        val securedPhonebook = phonebook.copy(securedAt = 5_000L)
+        assertTrue(securedExtra.isSecured)
+        assertTrue(TSpaceLogic.canDeleteOriginal(securedExtra))
+        assertTrue(TSpaceLogic.canDeleteOriginal(securedPhonebook))
+        assertEquals(null, TSpaceLogic.deleteOriginalBlockReason(securedExtra))
+
+        // Already deleted original: locked again with its own reason.
+        val deleted = securedExtra.copy(
+            originalState = TSpaceOriginalState.DELETED
+        )
+        assertFalse(TSpaceLogic.canDeleteOriginal(deleted))
+        assertEquals(
+            "Original deleted",
+            TSpaceLogic.deleteOriginalBlockReason(deleted)
+        )
+    }
+
+    @Test
+    fun `replace original needs a live known original but not secured`() {
+        val extra = item(1, snapshot(extraId = 7L))
+        val imported = item(2, snapshot())
+        val deleted = item(
+            3,
+            snapshot(extraId = 7L),
+            securedAt = 5_000L,
+            originalState = TSpaceOriginalState.DELETED
+        )
+        val replaced = item(
+            4,
+            snapshot(extraId = 7L),
+            originalState = TSpaceOriginalState.REPLACED
+        )
+        // Old original is snapshotted to Trash first, so replace is allowed
+        // before any export/copy-out.
+        assertTrue(TSpaceLogic.canReplaceOriginal(extra))
+        assertEquals(null, TSpaceLogic.replaceOriginalBlockReason(extra))
+        assertFalse(TSpaceLogic.canReplaceOriginal(imported))
+        assertEquals(
+            "No original",
+            TSpaceLogic.replaceOriginalBlockReason(imported)
+        )
+        assertFalse(TSpaceLogic.canReplaceOriginal(deleted))
+        assertEquals(
+            "Original deleted",
+            TSpaceLogic.replaceOriginalBlockReason(deleted)
+        )
+        // Replacing again after another edit stays possible.
+        assertTrue(TSpaceLogic.canReplaceOriginal(replaced))
     }
 }
