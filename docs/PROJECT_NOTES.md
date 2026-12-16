@@ -9,8 +9,8 @@ Everything a future session needs to keep working on this app. Read this first.
 | Repository | `sp-dev-22/extra-contacts` (public) |
 | Package / applicationId | `com.spdev22.extracontacts` |
 | App name | Extra Contacts |
-| Version | **0.2.0** (versionCode **4**) |
-| Database | DB_VERSION **2** |
+| Version | **0.2.1** (versionCode **5**) — Batch 1 done locally, awaiting CI/phone test |
+| Database | DB_VERSION **3** |
 | SDK | minSdk **26** · targetSdk **35** · compileSdk **35** |
 | Owner | Somdatt Prajapat (`sp-dev-22`) |
 | License | PolyForm Noncommercial 1.0.0 |
@@ -25,7 +25,7 @@ Everything a future session needs to keep working on this app. Read this first.
   replace it.** Changing keys forces uninstall/reinstall and can lose app data.
 - Never commit/print keystore or passwords.
 
-## Product shape (v0.2.0)
+## Product shape (v0.2.1)
 
 Exactly three bottom NavigationBar tabs:
 
@@ -33,13 +33,23 @@ Exactly three bottom NavigationBar tabs:
 2. **Phonebook Contacts** — actual raw contacts/accounts from Android provider.
 3. **Labs** — Trash, LifeLimit, Advanced Storage, Settings.
 
-Compact UI rule: short labels (Recent, Phone, Gmail, All Tags, Search), fixed
+Compact UI rule: short labels (Recent, Phone, Gmail, All Categories, Search), fixed
 44dp filter blocks, label `weight(1f)` + one-line ellipsis, fixed badge/arrow,
 28dp one-line pills. Selecting a long filter must not resize its block.
 
 Import/export is separate: Extra tab only Extra; Phonebook tab only Phonebook
 (export All or one storage; import destination + skip duplicates). No global
 mixed import/export. Formats: vCard/CSV/JSON, including LifeLimit round-trip.
+
+Batch 1 (v0.2.1): one shared category list for Extra + Phonebook. Add/edit
+flows use a Category Picker with **Already have** searchable multi-select and
+**Create new** duplicate-safe create-and-select. Extra categories stay in the
+existing tags column; Phonebook categories are app-local by rawContactId (not
+Android system groups), visible/searchable/filterable, assignable from the
+Phonebook action sheet, and carried through Copy/Move/Merge/Trash/Restore and
+Phonebook import/export. Birthday input auto-formats digits (`0512` → `05/12`),
+accepts `/`/`-`/`.` and optional year, stores only `MM-dd`, and shows inline
+errors without losing dialog data.
 
 ## Architecture
 
@@ -49,8 +59,8 @@ mixed import/export. Formats: vCard/CSV/JSON, including LifeLimit round-trip.
 | `data/Storage.kt` | `StorageKind`, actual `ContactStorage` account key/label/count, source-only WhatsApp/Telegram, keeper priority. |
 | `data/TrashLifeLimit.kt` | Snapshot JSON, Trash item, LifeLimit, duration/date math, fixed Trash retention. |
 | `data/ExtraContact.kt` | Extra model, tags, birthday, transient `lifeLimitAt`. |
-| `data/DeviceContact.kt` | One raw Phonebook contact; computed storage/source/all phones/emails. |
-| `data/ContactDb.kt` | SQLite v2: Extra + tags + Trash + LifeLimit. Additive migration only. |
+| `data/DeviceContact.kt` | One raw Phonebook contact; computed storage/source/all phones/emails; app-local categories populated by ViewModel. |
+| `data/ContactDb.kt` | SQLite v3: Extra + shared categories + Phonebook categories + Trash + LifeLimit. Additive migration only. |
 | `data/Prefs.kt` | Theme, hidden storages, backup time, birthday reminders, default storage key. |
 | `util/DeviceContactsReader.kt` | Raw-contact read/write, actual storage discovery/counts, verified insert, raw-only delete, keeper field additions. |
 | `util/ContactOperations.kt` | Shared Trash/restore/LifeLimit-delete operations for UI and receiver. |
@@ -61,7 +71,7 @@ mixed import/export. Formats: vCard/CSV/JSON, including LifeLimit round-trip.
 | `ui/LabsTab.kt` | Trash, LifeLimit, Advanced Storage, Settings. |
 | `ui/StorageSheets.kt` | Storage selector/rows, unavailable placeholders, destination chooser/warnings. |
 | `ui/Sheets.kt` | Action sheets, storages sheet, separate import/export sheet. |
-| `ui/Dialogs.kt` | Extra/Phonebook add-edit, LifeLimit picker/dialog, tags, confirm. |
+| `ui/Dialogs.kt` | Extra/Phonebook add, Category Picker/assignment, smart Birthday field, LifeLimit picker/dialog, category manager, confirm. |
 | `ui/Common.kt` | Fixed-size filter/search/pill/badge/avatar/empty state. |
 
 ## Storage model and safety rules
@@ -110,8 +120,15 @@ mixed import/export. Formats: vCard/CSV/JSON, including LifeLimit round-trip.
 
 ## Database migration
 
-DB v1 → v2 creates `trash` and `life_limits` tables only. Never drop/recreate
-Extra contacts. Future migrations remain in-place ALTER/CREATE.
+DB v1 → v2 creates `trash` and `life_limits`; v2 → v3 creates
+`phonebook_categories(raw_contact_id, category)` only. Never drop/recreate
+Extra contacts. Future migrations remain in-place ALTER/CREATE. Category
+rename/delete updates shared list + Extra tags + Phonebook assignments.
+Phonebook category carry: snapshot tags hold categories; Copy/Move/import/
+restore assign to the verified new raw id; Move/Trash removes the old raw
+assignment only after source deletion succeeds; merge unions categories onto
+the keeper. If Android/OEM/sync changes a rawContactId outside the app, the
+old assignment can become orphaned and may need reassigning.
 
 ## Privacy
 
@@ -130,11 +147,48 @@ Extra contacts. Future migrations remain in-place ALTER/CREATE.
 - Exact alarms/notifications can be denied; reminders may be late or silent,
   but Labs countdown remains.
 - Stable signing still required before real-data reliance.
+- Phonebook categories are app-local, not Android system groups; other apps
+  will not see them. External rawContactId changes can orphan assignments.
+
+## Future list
+
+User's numbered list, 2026-12-16. Build in small batches, not all at once:
+Batch 1 = items 1 + 2 (**done locally in v0.2.1, awaiting CI/phone test**);
+Batch 2 = item 3 alone (parked); Batch 3 = item 4 alone (parked).
+
+1. **Category Picker** (Batch 1 done locally): clear **Create new** and **Already have** choices when
+   assigning categories/tags in **both Extra and Phonebook** contacts (scope
+   confirmed by user). Existing Extra add/edit already shows selectable tag
+   chips plus a new-tag field, but the two paths should be explicit and easy
+   to find; Phonebook add currently has no category/tag picker. Shared
+   category list, searchable multi-select for existing categories,
+   duplicate-safe create-new that auto-selects, Extra stored in existing tags,
+   Phonebook assignments stored app-locally by rawContactId first so Phone/SIM/
+   Gmail all behave the same; Android system-group sync is a separate later
+   decision because group support varies by account/OEM.
+2. **Birthday/DOB bug fix + auto `/` smart system** (Batch 1 done locally) (phone test, 2026-12-16):
+   numeric keyboard does not show `/`, and `-` / `.` entry can block saving.
+   Auto-format four typed digits as `DD/MM`, accept `/`, `-`, `.` and optional
+   year when pasted/typed, normalize to stored `MM-dd`, and add parser tests.
+3. **T-Space (Temporary Space)** in Labs (parked, not built): while editing an Extra or Phonebook
+   contact, offer **Save to T-Space** (like delete goes to Trash). T-Space is a
+   separate staging area where contacts can be collected, then copied/moved to
+   a chosen storage or saved to the phone as a backup file. User felt its need
+   while merging 8 old contact files with 600+ contacts including duplicates.
+   Design before building: add single/batch/imported contacts, duplicate
+   preview/merge inside T-Space, copy/move out with verification, export
+   vCard/CSV/JSON, clear/remove, and no surprise auto-delete.
+4. **Auto Backup** like SP Launcher (parked, not built): Daily, Weekly and Monthly schedules, each
+   independently on/off; user may enable one or several, and choose the same
+   or a different file format for each schedule. Design before building:
+   backup scope (Extra/Phonebook/both), folder choice, retention count,
+   missed-run catch-up, failure alert, and restore path.
 
 ## History
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.2.1 (5) | 2026-12-16 | Batch 1 local: shared Category Picker (Already have/Create new) for Extra + Phonebook, app-local Phonebook categories by rawContactId with search/filter/action-sheet assignment and Copy/Move/Merge/Trash/Restore/import/export carry, smart Birthday auto-slash input with inline errors, DB v3 additive migration. Awaiting CI/phone test. |
 | 0.2.0 (4) | 2026-12-16 | Three bottom tabs (Extra/Phonebook/Labs), compact fixed filters, actual storage model, default storage, verified Copy/Move, advanced cross-storage merge/transfer-all, separate import/export, LifeLimit notifications, Trash with fixed 30-day auto-delete and 3/2/1-day alerts, DB v2 additive migration. |
 | 0.1.2 (3) | 2026-12-16 | Observer-permission startup crash fix prepared locally. |
 | 0.1.1 (2) | 2026-12-16 | R8 debug-key-signed release, crash capture, deferred observer. |
