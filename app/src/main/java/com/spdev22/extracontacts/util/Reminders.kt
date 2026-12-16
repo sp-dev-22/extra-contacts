@@ -72,14 +72,28 @@ object ReminderScheduler {
     }
 
     fun notificationsEnabled(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    private fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun notifySafely(context: Context, id: Int, notification: Notification) {
+        // Explicit permission check in the same method as notify() so Android
+        // Lint can verify POST_NOTIFICATIONS handling on Android 13+.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
                 context, Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            return false
+            return
         }
-        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
     }
 
     fun canScheduleExactAlarms(context: Context): Boolean {
@@ -203,7 +217,12 @@ object ReminderScheduler {
         )
         val whenMillis = maxOf(triggerAt, System.currentTimeMillis() + 1_000L)
         try {
-            if (canScheduleExactAlarms(context)) {
+            // Explicit exact-alarm check in the same method as the exact
+            // alarm call so Android Lint can verify SCHEDULE_EXACT_ALARM
+            // handling; otherwise fall back to an inexact alarm.
+            val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                alarmManager.canScheduleExactAlarms()
+            if (exactAllowed) {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP, whenMillis, pendingIntent
                 )
@@ -329,10 +348,7 @@ object ReminderScheduler {
                 )
             )
             .build()
-        runCatching {
-            NotificationManagerCompat.from(context)
-                .notify(lifeNotificationId(limit.id), notification)
-        }
+        notifySafely(context, lifeNotificationId(limit.id), notification)
     }
 
     fun showTrashWarningNotification(
@@ -396,10 +412,7 @@ object ReminderScheduler {
                 )
             )
             .build()
-        runCatching {
-            NotificationManagerCompat.from(context)
-                .notify(trashNotificationId(dayKey), notification)
-        }
+        notifySafely(context, trashNotificationId(dayKey), notification)
     }
 
     fun showInfoNotification(context: Context, title: String, text: String, id: Int) {
@@ -414,7 +427,7 @@ object ReminderScheduler {
             .setAutoCancel(true)
             .setContentIntent(openLabsIntent(context, "trash"))
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
+        notifySafely(context, id, notification)
     }
 }
 
