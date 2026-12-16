@@ -37,27 +37,43 @@ jobs:
       - name: Android Lint
         run: gradle lintDebug --no-daemon --stacktrace
 
-      # Signing is optional: secrets are unavailable to fork pull requests
-      # and may not be set up yet. Without them the release APK is unsigned
-      # and the debug APK is the installable test build.
-      - name: Decode signing keystore (if configured)
+      # Stable signing (since v0.2.3, user-approved 2026-12-16): every APK
+      # is signed with the same fixed key so it installs as an update over
+      # the previous one and app data survives. The keystore is committed
+      # AES-encrypted and base64-encoded as release.keystore.enc.b64; the
+      # decryption password is the KEYSTORE_ENC_PASSWORD repository secret.
+      # Never commit the plain keystore or the password. Fork pull requests
+      # have no secrets and fall back to throwaway debug signing.
+      - name: Restore stable signing keystore
         if: github.event_name != 'pull_request'
         env:
+          KEYSTORE_ENC_PASSWORD: ${{ secrets.KEYSTORE_ENC_PASSWORD }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-            echo "Release signing: configured"
+          if [ -n "$KEYSTORE_ENC_PASSWORD" ] && [ -f release.keystore.enc.b64 ]; then
+            base64 -d release.keystore.enc.b64 | openssl enc -d -aes-256-cbc \
+              -pbkdf2 -iter 200000 -out "$RUNNER_TEMP/release.keystore" \
+              -pass pass:"$KEYSTORE_ENC_PASSWORD"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=extracontacts" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "Stable signing: configured (encrypted keystore)"
+          elif [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$SECRET_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Stable signing: configured (base64 secret)"
           else
-            echo "Release signing: not configured, release APK will be unsigned"
+            echo "Stable signing: NOT configured, APK will use throwaway debug signing and will not install over previous versions"
           fi
 
       - name: Build release APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Build debug APK
