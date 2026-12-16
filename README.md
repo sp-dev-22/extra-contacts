@@ -6,7 +6,7 @@ A private, offline contact manager for Android, built with Kotlin and Jetpack Co
 separate on-device database. It can also manage real Phonebook storages (Phone,
 SIM, Gmail and other accounts exposed by Android) without an INTERNET permission.
 
-Package: `com.spdev22.extracontacts` · Version 0.2.1 (5) · minSdk 26 · targetSdk 35
+Package: `com.spdev22.extracontacts` · Version 0.2.2 (6) · minSdk 26 · targetSdk 35
 
 ## Three bottom tabs
 
@@ -14,7 +14,7 @@ Package: `com.spdev22.extracontacts` · Version 0.2.1 (5) · minSdk 26 · target
 | --- | --- | --- |
 | **Extra Contacts** | Private isolated SQLite list | Zero for the list itself |
 | **Phonebook Contacts** | Real raw contacts from Phone/SIM/Gmail/WhatsApp/Telegram/other | Contacts |
-| **Labs** | Trash, LifeLimit, Advanced Storage, Settings | Notifications/alarm for reminders |
+| **Labs** | T-Space, Trash, LifeLimit, Advanced Storage, Settings | Notifications/alarm for reminders |
 
 ## Extra Contacts
 
@@ -27,7 +27,7 @@ Package: `com.spdev22.extracontacts` · Version 0.2.1 (5) · minSdk 26 · target
 - Compact fixed-size filters: All / Dup No. / Dup Name / Pinned,
   All Categories, Search, Name / Recent
 - Duplicate merge preserves useful fields; removed copies go to Trash
-- Batch Copy to…, Move to…, Delete to Trash
+- Batch Copy to…, Move to…, Save to T-Space, Delete to Trash
 - Separate **Extra import/export** only (vCard/CSV/JSON)
 
 ## Phonebook Contacts
@@ -60,6 +60,27 @@ account through Android sync, even though this app has no INTERNET permission.
 Quick Save uses the default save storage.
 
 ## Labs
+
+### T-Space (Temporary Space)
+
+A staging area for contact copies, made for sorting/merging old contact
+files. **Save to T-Space** from an Extra/Phonebook action sheet or batch
+selection, or import a vCard/CSV/JSON file directly into T-Space. Staging
+never changes the original contact or its LifeLimit, staged items are never
+auto-deleted, and staging an exact duplicate copy again is skipped and
+reported (contacts that only share a name/number but differ in other fields
+are kept).
+
+In T-Space: search, select, remove, clear all, export selected/all as a
+vCard/CSV/JSON backup file, and Copy/Move out to a chosen writable storage
+(Extra/Phone/SIM/Gmail/other; WhatsApp/Telegram stay source-only). Copy
+keeps the staged item; Move removes it only after the destination save is
+verified, and a number already in the destination is skipped with the
+staged item kept. A duplicate preview (same number or similar name) merges
+groups inside T-Space into one keeper with numbers, emails, categories and
+notes combined. Categories and LifeLimit times are preserved in staged
+snapshots and exports; a LifeLimit starts for the new copy only on Move
+out, not on staging, import or Copy.
 
 ### Trash
 
@@ -95,11 +116,13 @@ Theme, birthday reminders, notification/exact-alarm status, backup guidance.
 
 - No INTERNET, Firebase or analytics
 - Contacts/call only for Phonebook; notification/alarm/boot only for reminders
-- DB v1 → v2 → v3 is additive (Trash + LifeLimit, then Phonebook categories);
-  Extra data is not dropped
+- DB v1 → v2 → v3 → v4 is additive (Trash + LifeLimit, Phonebook
+  categories, then T-Space); Extra data is not dropped
+- T-Space export keeps categories and LifeLimit, but not the original
+  source storage; only the first email is exported, as with other exports
 - SIM/Gmail write behaviour depends on OEM/provider and may reject or transform
   fields
-- Clearing data/uninstall removes Extra/Trash/LifeLimit/Phonebook categories;
+- Clearing data/uninstall removes Extra/Trash/LifeLimit/T-Space/Phonebook categories;
   export backup first
 
 ## Building
