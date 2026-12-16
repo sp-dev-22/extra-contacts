@@ -13,8 +13,9 @@ import com.spdev22.extracontacts.util.PhoneUtils
  * nothing is ever synced.
  *
  * DB_VERSION 2 adds Trash snapshots and LifeLimit reminders. DB_VERSION 3
- * adds app-local Phonebook categories keyed by rawContactId. Upgrades are
- * in-place CREATE/ALTER operations only — existing Extra data is never dropped.
+ * adds app-local Phonebook categories keyed by rawContactId. DB_VERSION 4
+ * adds the Labs T-Space staging table. Upgrades are in-place CREATE/ALTER
+ * operations only — existing Extra data is never dropped.
  */
 class ContactDb(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
@@ -38,12 +39,14 @@ class ContactDb(context: Context) :
         )
         ensureV2Tables(db)
         ensureV3Tables(db)
+        ensureV4Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 -> v2 -> v3 is additive only. Never drop or recreate contacts.
+        // v1 -> v2 -> v3 -> v4 is additive only. Never drop or recreate contacts.
         ensureV2Tables(db)
         ensureV3Tables(db)
+        ensureV4Tables(db)
     }
 
     private fun ensureV2Tables(db: SQLiteDatabase) {
@@ -98,6 +101,28 @@ class ContactDb(context: Context) :
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_phonebook_categories_category " +
                 "ON $PHONEBOOK_CATEGORIES_TABLE ($COL_CATEGORY COLLATE NOCASE)"
+        )
+    }
+
+    private fun ensureV4Tables(db: SQLiteDatabase) {
+        // T-Space staging snapshots. No auto-delete columns on purpose:
+        // staged contacts stay until the user removes/moves/clears them.
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TSPACE_TABLE (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_KIND TEXT NOT NULL,
+                $COL_NAME TEXT NOT NULL,
+                $COL_PHONE TEXT NOT NULL DEFAULT '',
+                $COL_PAYLOAD TEXT NOT NULL,
+                $COL_FINGERPRINT TEXT NOT NULL DEFAULT '',
+                $COL_STAGED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_t_space_fingerprint " +
+                "ON $TSPACE_TABLE ($COL_FINGERPRINT)"
         )
     }
 
@@ -408,6 +433,175 @@ class ContactDb(context: Context) :
         )
     }
 
+    // ---- T-Space ---------------------------------------------------------
+
+    fun tSpaceItems(): List<TSpaceItem> {
+        val out = ArrayList<TSpaceItem>()
+        readableDatabase.query(
+            TSPACE_TABLE, null, null, null, null, null,
+            "$COL_STAGED_AT DESC, $COL_ID DESC"
+        ).use { c -> while (c.moveToNext()) c.toTSpaceItem()?.let { out.add(it) } }
+        return out
+    }
+
+    /**
+     * Stages snapshots in T-Space in one transaction. When [skipExactDuplicates]
+     * is true, a snapshot whose content fingerprint is already staged (or
+     * repeated inside this batch) is skipped and counted, never duplicated.
+     * Returns (added, skipped). Original contacts are not touched.
+     */
+    fun insertTSpaceBatch(
+        snapshots: List<ContactSnapshot>,
+        skipExactDuplicates: Boolean
+    ): Pair<Int, Int> {
+        if (snapshots.isEmpty()) return 0 to 0
+        val db = writableDatabase
+        var added = 0
+        var skipped = 0
+        db.beginTransaction()
+        try {
+            val seen = HashSet<String>()
+            if (skipExactDuplicates) {
+                db.query(
+                    TSPACE_TABLE, arrayOf(COL_FINGERPRINT),
+                    null, null, null, null, null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        c.getString(0)?.takeIf { it.isNotEmpty() }?.let { seen.add(it) }
+                    }
+                }
+            }
+            val now = System.currentTimeMillis()
+            for (snapshot in snapshots) {
+                val fingerprint = TSpaceLogic.fingerprint(snapshot)
+                if (skipExactDuplicates && fingerprint in seen) {
+                    skipped++
+                    continue
+                }
+                val id = db.insert(
+                    TSPACE_TABLE, null,
+                    TSpaceItem(snapshot = snapshot, stagedAt = now).toTSpaceValues()
+                )
+                if (id == -1L) {
+                    skipped++
+                } else {
+                    seen.add(fingerprint)
+                    snapshot.tags.forEach { addTagInternal(db, it) }
+                    added++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return added to skipped
+    }
+
+    fun deleteTSpaceBatch(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        val db = writableDatabase
+        var count = 0
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                if (db.delete(TSPACE_TABLE, "$COL_ID = ?", arrayOf(id.toString())) > 0) count++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return count
+    }
+
+    fun clearTSpace(): Int = writableDatabase.delete(TSPACE_TABLE, null, null)
+
+    /**
+     * Merges one T-Space duplicate group atomically: the keeper row is
+     * updated with [merged] first, and only then are the other staged rows
+     * removed. If the keeper update fails, nothing is removed.
+     */
+    fun mergeTSpaceGroup(
+        keeperId: Long,
+        merged: ContactSnapshot,
+        removeIds: Collection<Long>
+    ): Boolean {
+        val db = writableDatabase
+        var ok = false
+        db.beginTransaction()
+        try {
+            val updated = db.update(
+                TSPACE_TABLE,
+                TSpaceItem(id = keeperId, snapshot = merged).toTSpaceValues(
+                    keepStagedAt = true
+                ),
+                "$COL_ID = ?",
+                arrayOf(keeperId.toString())
+            )
+            if (updated > 0) {
+                merged.tags.forEach { addTagInternal(db, it) }
+                for (id in removeIds) {
+                    if (id != keeperId) {
+                        db.delete(TSPACE_TABLE, "$COL_ID = ?", arrayOf(id.toString()))
+                    }
+                }
+                db.setTransactionSuccessful()
+                ok = true
+            }
+        } finally {
+            db.endTransaction()
+        }
+        return ok
+    }
+
+    private fun TSpaceItem.toTSpaceValues(keepStagedAt: Boolean = false) =
+        ContentValues().apply {
+            put(COL_KIND, snapshot.kind.name)
+            put(COL_NAME, snapshot.name)
+            put(COL_PHONE, snapshot.phone)
+            put(COL_PAYLOAD, snapshot.toJson())
+            put(COL_FINGERPRINT, TSpaceLogic.fingerprint(snapshot))
+            if (!keepStagedAt) put(COL_STAGED_AT, stagedAt)
+        }
+
+    private fun Cursor.toTSpaceItem(): TSpaceItem? {
+        val snapshot = ContactSnapshot.fromJson(optString(COL_PAYLOAD)) ?: return null
+        return TSpaceItem(
+            id = getLong(getColumnIndexOrThrow(COL_ID)),
+            snapshot = snapshot,
+            stagedAt = optLong(COL_STAGED_AT)
+        )
+    }
+
+    /** Rewrites category names inside staged snapshots (rename/delete). */
+    private fun updateTSpaceCategories(
+        db: SQLiteDatabase,
+        transform: (List<String>) -> List<String>
+    ) {
+        val updates = ArrayList<Pair<Long, ContactSnapshot>>()
+        db.query(
+            TSPACE_TABLE, arrayOf(COL_ID, COL_PAYLOAD), null, null, null, null, null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val snapshot = ContactSnapshot.fromJson(c.getString(1).orEmpty())
+                    ?: continue
+                val next = transform(snapshot.tags)
+                if (next != snapshot.tags) {
+                    updates.add(c.getLong(0) to snapshot.copy(tags = next))
+                }
+            }
+        }
+        for ((id, snapshot) in updates) {
+            db.update(
+                TSPACE_TABLE,
+                TSpaceItem(id = id, snapshot = snapshot).toTSpaceValues(
+                    keepStagedAt = true
+                ),
+                "$COL_ID = ?",
+                arrayOf(id.toString())
+            )
+        }
+    }
+
     // ---- LifeLimit -------------------------------------------------------
 
     fun lifeLimits(): List<LifeLimit> {
@@ -545,6 +739,9 @@ class ContactDb(context: Context) :
             while (c.moveToNext()) assigned.addAll(Tags.parse(c.getString(0)))
         }
         assigned.addAll(phonebookCategories().values.flatten())
+        // Categories that currently exist only on staged T-Space copies are
+        // part of the shared list too, so the picker/export never hide them.
+        assigned.addAll(tSpaceItems().flatMap { it.snapshot.tags })
         return Tags.sharedList(master, assigned)
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
@@ -701,6 +898,11 @@ class ContactDb(context: Context) :
                 "$COL_CATEGORY = ? COLLATE NOCASE",
                 arrayOf(oldName)
             )
+            updateTSpaceCategories(db) { tags ->
+                Tags.sharedList(
+                    tags.map { if (Tags.same(it, oldName)) cleanNew else it }
+                )
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -732,6 +934,9 @@ class ContactDb(context: Context) :
             for ((id, joined) in updates) {
                 val v = ContentValues().apply { put(COL_TAGS, joined) }
                 db.update(TABLE, v, "$COL_ID = ?", arrayOf(id.toString()))
+            }
+            updateTSpaceCategories(db) { tags ->
+                tags.filterNot { Tags.same(it, name) }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -776,10 +981,11 @@ class ContactDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "extra_contacts.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val TABLE = "extra_contacts"
         private const val TAGS_TABLE = "tags"
         private const val TRASH_TABLE = "trash"
+        private const val TSPACE_TABLE = "t_space"
         private const val LIFE_TABLE = "life_limits"
         private const val PHONEBOOK_CATEGORIES_TABLE = "phonebook_categories"
         private const val COL_ID = "_id"
@@ -809,5 +1015,7 @@ class ContactDb(context: Context) :
         private const val COL_STORAGE_LABEL = "storage_label"
         private const val COL_DUE_AT = "due_at"
         private const val COL_CATEGORY = "category"
+        private const val COL_FINGERPRINT = "fingerprint"
+        private const val COL_STAGED_AT = "staged_at"
     }
 }
