@@ -12,8 +12,8 @@ android {
         applicationId = "com.spdev22.extracontacts"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.2"
+        versionCode = 7
+        versionName = "0.2.3"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -45,14 +45,18 @@ android {
             signingConfig = if (keystorePath != null) {
                 signingConfigs.getByName("release")
             } else {
-                // No release keystore configured yet: sign with the debug
-                // key so the optimised APK is still installable for testing.
-                // Replace with a fixed release keystore before real use.
+                // Local/fork build without the stable keystore: throwaway
+                // debug signing, will not install over released APKs.
                 signingConfigs.getByName("debug")
             }
         }
         debug {
             isMinifyEnabled = false
+            // Same stable key as release when CI provides it, so the debug
+            // APK also installs over previous versions.
+            if (keystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
